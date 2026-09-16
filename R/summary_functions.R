@@ -7,6 +7,9 @@
 #' @param shap_raw Data.frame of raw SHAP values with 'fold' and 'model' columns.
 #' @param top_n Integer. Number of top features per fold.
 #' @param n_folds Integer. Total number of outer folds.
+#' @param min_fold_frequency Numeric. Threshold (fraction of model x fold
+#'   evaluations) used to flag a feature as \code{is_stable} in the returned
+#'   table; does not filter any row out (default 0.7).
 #' @return Data.frame with democratic global and per-model frequencies.
 #' @export
 calculateFeatureFrequency <- function(shap_raw, top_n = 20L, n_folds = 5L, min_fold_frequency = 0.7) {

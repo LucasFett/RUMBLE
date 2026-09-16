@@ -10,7 +10,7 @@
 #'
 #' @importFrom recipes recipe step_zv step_normalize step_corr
 #'      all_predictors
-#' @importFrom themis step_downsample
+#' @importFrom themis step_downsample step_upsample step_smote
 #' @importFrom parsnip rand_forest boost_tree logistic_reg
 #'      nearest_neighbor set_engine set_mode fit
 #' @importFrom workflows workflow add_model add_recipe
@@ -64,32 +64,56 @@ NULL
 #'    irrelevant but does not harm performance.
 #' 3. Optional correlation filter (step_corr) if threshold is provided.
 #'
-#' \strong{Note on Class Imbalance:} Class imbalance can be handled via
-#' three methods controlled by \code{class_balance_method}:
+#' \strong{Note on Class Imbalance:} Class imbalance can be handled via four
+#' methods controlled by \code{class_balance_method}, all of which are
+#' recipe-level and therefore act identically on all four base learners:
 #' \itemize{
-#'   \item \code{"downsample"}: Reduces majority class to match minority class size.
-#'   \item \code{"class_weights"}: Applies native per-class weighting at the
-#'     engine level (RF via \code{ranger::class.weights}, XGB via
-#'     \code{xgboost::scale_pos_weight}), preserving 100\% of the training
-#'     data. ENET and KNN have no native per-class weighting mechanism in
-#'     their respective engines and are fit unweighted under this mode; see
-#'     \code{.buildWorkflows()} for details.
+#'   \item \code{"downsample"}: Reduces the majority class to match the
+#'     minority class size (\code{themis::step_downsample()}). Discards
+#'     majority-class rows.
+#'   \item \code{"upsample"}: Duplicates minority-class rows up to the
+#'     majority class size (\code{themis::step_upsample()}). Keeps every
+#'     majority-class row and does not fabricate any values -- the simplest,
+#'     most robust alternative to \code{"downsample"} when the minority
+#'     class is very small.
+#'   \item \code{"smote"}: Generates synthetic minority-class rows by
+#'     interpolating between nearest neighbors (\code{themis::step_smote()},
+#'     default \code{neighbors = 5}). Keeps every majority-class row.
+#'     Requires at least \code{neighbors + 1} (6 by default) minority-class
+#'     samples in every resample it is applied to (inner AND outer folds);
+#'     under severe imbalance with very few minority samples this can fail
+#'     for some or all models in some or all folds -- that failure is
+#'     recorded (not silently masked) in the pipeline's tuning-failure
+#'     diagnostics (see \code{.tuneModels()}/\code{tuning_failures} in
+#'     \code{RUMBLE()}'s return value). Prefer \code{"upsample"} or
+#'     \code{"downsample"} when the minority class is too small for this
+#'     requirement.
 #'   \item \code{"none"}: No class balancing applied (useful for already-balanced data).
 #' }
 #'
+#' A fifth method, native per-engine \code{"class_weights"}
+#' (\code{ranger::class.weights} for RF, \code{xgboost::scale_pos_weight} for
+#' XGB), was removed after empirical testing (20 synthetic replicates, plus
+#' weights 10x more extreme than the default) showed it had no measurable
+#' practical effect for RF -- \code{parsnip} always fits a \code{ranger}
+#' \emph{probability} forest for classification, and in that mode
+#' \code{class.weights} only nudges the splitting rule, not the
+#' terminal-node prediction -- and no native weighting mechanism exists for
+#' ENET/KNN at all. It was only ever confirmed effective for XGB, and being
+#' engine-level rather than recipe-level, its effect was not uniform across
+#' the four base learners. \code{"upsample"} and \code{"smote"} were added
+#' specifically to give users methods that work uniformly across all four
+#' models, which \code{"class_weights"} could not.
+#'
 #' @noRd
 .buildRecipe <- function(train_data, target_var,
-                         class_balance_method = c("downsample", "class_weights", "none"),
+                         class_balance_method = c("downsample", "upsample", "smote",
+                                                  "none"),
                          seed = 42L,
                          correlation_threshold = NULL) {
 
   class_balance_method <- match.arg(class_balance_method)
 
-  # Build the formula with all predictors. Unlike the previous
-  # case-weights-based approach, "class_weights" does not need any extra
-  # column or update_role() here -- the per-class weights are passed
-  # directly to the engines (ranger/xgboost) in .buildWorkflows(), so the
-  # recipe stays the same across all modes.
   rec <- recipes::recipe(
     stats::as.formula(paste(target_var, "~ .")),
     data = train_data
@@ -99,12 +123,20 @@ NULL
     recipes::step_zv(recipes::all_predictors()) %>%
     recipes::step_normalize(recipes::all_predictors())
 
+  # These three are recipe steps (applied after normalization, so distance-
+  # based ones like SMOTE operate on a comparable scale across taxa) and
+  # therefore act identically regardless of which of the four models
+  # consumes the resulting training data.
   if (class_balance_method == "downsample") {
     rec <- rec %>%
       themis::step_downsample(!!rlang::sym(target_var), seed = seed)
+  } else if (class_balance_method == "upsample") {
+    rec <- rec %>%
+      themis::step_upsample(!!rlang::sym(target_var), seed = seed)
+  } else if (class_balance_method == "smote") {
+    rec <- rec %>%
+      themis::step_smote(!!rlang::sym(target_var), seed = seed)
   }
-  # "class_weights": nothing to do in the recipe; the per-class weights
-  # are applied directly in the model spec's engine args, in .buildWorkflows().
   # "none": nothing to do.
 
   if (!is.null(correlation_threshold)) {
@@ -120,73 +152,31 @@ NULL
 ## ------------------------------------------------------------------
 #' Build model workflows for the four base learners.
 #'
-#' \strong{Note on \code{class_balance_method = "class_weights"}:} weights are
-#' applied natively at the engine level, not via the generic tidymodels
-#' case-weights framework, because that framework (1) requires
-#' \code{recipes}/\code{workflows} plumbing that proved fragile in practice
-#' (e.g. \code{recipes::recipe()} does not accept \code{~ . - col} formula
-#' syntax to exclude a weights column, and role-based workarounds add
-#' complexity), and (2) does not have uniform support across the four engines
-#' used here (notably \code{kknn}, which does not support case weights at
-#' all). Native per-class weighting is simpler and avoids that whole class of
-#' bug, at the cost of only being available for engines that expose a
-#' class-level (not just observation-level) weighting argument:
-#' \itemize{
-#'   \item \strong{RF (ranger)}: \code{class.weights}, a numeric vector named
-#'     by outcome factor level, applied via \code{set_engine()}.
-#'   \item \strong{XGB (xgboost)}: \code{scale_pos_weight}, the
-#'     negative/positive class count ratio, applied via \code{set_engine()}.
-#'   \item \strong{ENET (glmnet)} and \strong{KNN (kknn)}: neither engine
-#'     exposes a native per-class weighting argument (glmnet only supports
-#'     per-observation weights, which would require the same fragile
-#'     case-weights plumbing we are moving away from; kknn supports neither).
-#'     These two models are fit \emph{without} imbalance correction under
-#'     \code{"class_weights"} mode. A warning is emitted once per call to
-#'     make this explicit rather than silent.
-#' }
+#' Class imbalance handling (\code{class_balance_method}) is entirely
+#' recipe-level (see \code{.buildRecipe()}: \code{"downsample"},
+#' \code{"upsample"}, \code{"smote"}, or \code{"none"}), so it applies
+#' uniformly to all four base learners built here. An earlier engine-level
+#' \code{"class_weights"} mode (\code{ranger::class.weights} for RF,
+#' \code{xgboost::scale_pos_weight} for XGB) was removed: it was only ever
+#' confirmed effective for XGB -- RF's weighting reached the engine
+#' correctly but had no measurable practical effect, because \code{parsnip}
+#' always fits a \code{ranger} \emph{probability} forest for classification,
+#' where \code{class.weights} only nudges the splitting rule rather than
+#' reweighting the terminal-node prediction -- and ENET/KNN never had a
+#' native per-class weighting mechanism to begin with. \code{"upsample"} and
+#' \code{"smote"} now cover the "works for every model" use case that
+#' \code{"class_weights"} was meant to serve.
 #'
 #' @noRd
-.buildWorkflows <- function(recipe, xgb_trees = 1000L, rf_trees = 500L, seed = 42L,
-                            class_balance_method = "downsample",
-                            class_weights_rf = NULL,
-                            scale_pos_weight_xgb = NULL) {
-
-  use_class_weights <- identical(class_balance_method, "class_weights")
-
-  if (use_class_weights && (is.null(class_weights_rf) || is.null(scale_pos_weight_xgb))) {
-    warning(
-      "class_balance_method = 'class_weights' was requested but ",
-      "class_weights_rf/scale_pos_weight_xgb were not supplied. ",
-      "RF and XGB will be fit WITHOUT class weighting for this fold.",
-      call. = FALSE
-    )
-    use_class_weights <- FALSE
-  }
-
-  if (use_class_weights) {
-    message(
-      "  class_balance_method = 'class_weights': applying native weighting ",
-      "to RF (ranger::class.weights) and XGB (xgboost::scale_pos_weight). ",
-      "ENET and KNN have no native per-class weighting mechanism and are ",
-      "fit unweighted under this mode."
-    )
-  }
+.buildWorkflows <- function(recipe, xgb_trees = 1000L, rf_trees = 500L, seed = 42L) {
 
   rf_spec <- parsnip::rand_forest(
     mtry = tune::tune(),
     trees = rf_trees,
     min_n = tune::tune()
   ) %>%
-    parsnip::set_mode("classification")
-
-  rf_spec <- if (use_class_weights) {
-    rf_spec %>% parsnip::set_engine(
-      "ranger", num.threads = 1, seed = seed,
-      class.weights = class_weights_rf
-    )
-  } else {
-    rf_spec %>% parsnip::set_engine("ranger", num.threads = 1, seed = seed)
-  }
+    parsnip::set_mode("classification") %>%
+    parsnip::set_engine("ranger", num.threads = 1, seed = seed)
 
   xgb_spec <- parsnip::boost_tree(
     trees = xgb_trees,
@@ -195,15 +185,8 @@ NULL
     loss_reduction = tune::tune(),
     min_n = tune::tune()
   ) %>%
-    parsnip::set_mode("classification")
-
-  xgb_spec <- if (use_class_weights) {
-    xgb_spec %>% parsnip::set_engine(
-      "xgboost", nthread = 1, scale_pos_weight = scale_pos_weight_xgb
-    )
-  } else {
-    xgb_spec %>% parsnip::set_engine("xgboost", nthread = 1)
-  }
+    parsnip::set_mode("classification") %>%
+    parsnip::set_engine("xgboost", nthread = 1)
 
   models <- list(
     RF = rf_spec,
@@ -234,10 +217,23 @@ NULL
 ## ------------------------------------------------------------------
 ## Tune hyperparameters
 ## ------------------------------------------------------------------
+#' @param fold_id Identifier of the outer fold this call belongs to (used
+#'   only to label diagnostic entries in the \code{tuning_failures}
+#'   attribute below; has no effect on the tuning itself). Optional.
+#' @return A named list, one element per model (NULL for a model that
+#'   failed to tune). The returned list also carries a
+#'   \code{tuning_failures} attribute: a list of \code{list(model, fold_id,
+#'   error)} entries, one per model that failed in this call, with the
+#'   real underlying error message (not just the generic
+#'   \code{tune::select_best()} message that used to be the only thing
+#'   visible, and only on the console via \code{warning()}). This lets the
+#'   caller persist which model failed, in which fold, and why, instead of
+#'   the failure being silently dropped once the session's warnings are
+#'   gone.
 #' @noRd
 .tuneModels <- function(workflows, train_data, target_var,
                         grid_size = 10L, cv_folds = 5L,
-                        n_cores = 1L, seed = 42L) {
+                        n_cores = 1L, seed = 42L, fold_id = NA) {
 
   withr::with_seed(seed, {
     folds <- rsample::vfold_cv(
@@ -261,7 +257,13 @@ NULL
     message("Parallel tuning active: ", n_cores, " cores")
   }
 
-  purrr::imap(workflows, function(wf, name) {
+  # Collected across the purrr::imap() below via <<- and attached to the
+  # result as an attribute, so a model that fails to tune leaves a
+  # persistent, structured trace (fold, model, real error message) instead
+  # of only a warning() that disappears once the R session ends.
+  failures <- list()
+
+  results <- purrr::imap(workflows, function(wf, name) {
     message("  Tuning model: ", name)
 
     tryCatch({
@@ -280,7 +282,43 @@ NULL
       best_param <- tune::select_best(res, metric = "mcc")
 
       if (is.null(best_param) || nrow(best_param) == 0) {
-        warning("Could not select best parameters for ", name)
+        # tune_grid() catches per-resample fitting errors internally rather
+        # than raising them (that is what gets us here instead of the
+        # error = function(e) branch below), and normally surfaces them via
+        # res$.notes / tune::collect_notes(). This is the ".notes column,
+        # never inspected" debugging step the class-imbalance investigation
+        # flagged as the natural next step for the XGB-under-few-samples
+        # failure -- attempted here automatically for every failure from
+        # now on. It is a best-effort addition: tune itself sometimes
+        # leaves .notes empty even when every model failed (a known tune
+        # limitation, see tidymodels/tune#427), so this can legitimately
+        # add nothing beyond the generic message.
+        notes_detail <- tryCatch({
+          notes <- tune::collect_notes(res)
+          if (is.null(notes) || nrow(notes) == 0 || !"note" %in% colnames(notes)) {
+            NULL
+          } else {
+            unique_notes <- unique(notes$note)
+            paste(utils::head(unique_notes, 3), collapse = " | ")
+          }
+        }, error = function(e) NULL)
+
+        failure_msg <- if (!is.null(notes_detail) && nzchar(notes_detail)) {
+          paste0(
+            "select_best() returned no valid hyperparameter configuration ",
+            "(no resample produced a usable 'mcc' metric). Underlying notes ",
+            "from tune_grid(): ", notes_detail
+          )
+        } else {
+          paste0(
+            "select_best() returned no valid hyperparameter configuration ",
+            "(no resample produced a usable 'mcc' metric). No further detail ",
+            "available from tune::collect_notes() -- tune sometimes leaves ",
+            ".notes empty even when every model failed."
+          )
+        }
+        warning("Could not select best parameters for ", name, ": ", failure_msg)
+        failures[[name]] <<- list(model = name, fold_id = fold_id, error = failure_msg)
         return(NULL)
       }
 
@@ -293,9 +331,13 @@ NULL
       )
     }, error = function(e) {
       warning("Tuning failed for ", name, ": ", e$message)
+      failures[[name]] <<- list(model = name, fold_id = fold_id, error = e$message)
       return(NULL)
     })
   })
+
+  attr(results, "tuning_failures") <- failures
+  results
 }
 
 

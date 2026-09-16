@@ -203,8 +203,13 @@ test_that("RUMBLE runs differential abundance correctly when requested", {
   expect_s3_class(results_da$plots$biomarker_integrated_spearman, "ggplot")
 })
 
-test_that("class_balance_method = 'class_weights' applies native per-class weighting", {
-  set.seed(654)
+test_that("class_balance_method = 'upsample' runs end-to-end on all four models", {
+  # 'upsample' e' um dos dois metodos recipe-level (junto com 'smote')
+  # introduzidos para substituir 'class_weights' (removido do pacote): a
+  # investigacao empirica (Tarefa 3, achado 1) confirmou que 'class_weights'
+  # so' afetava de verdade o XGB -- RF/ENET/KNN precisavam de uma
+  # alternativa que funcione igual pros quatro modelos.
+  set.seed(741)
   n_samples <- 40
   n_taxa <- 10
 
@@ -221,7 +226,7 @@ test_that("class_balance_method = 'class_weights' applies native per-class weigh
   rownames(meta) <- meta$ID
 
   suppressWarnings({
-    results_cw <- RUMBLE(
+    results_up <- RUMBLE(
       input = otu,
       metadata = meta,
       outcome_var = "Group",
@@ -238,23 +243,74 @@ test_that("class_balance_method = 'class_weights' applies native per-class weigh
       shap_model = "consensus",
       xgb_trees = 5,
       rf_trees = 5,
-      class_balance_method = "class_weights",
+      class_balance_method = "upsample",
       apply_stability_filter = FALSE
     )
   })
 
-  # class_weights nao deve derrubar o pipeline (RF e XGB tem suporte
-  # nativo; ENET/KNN ficam sem peso, mas ainda devem ser ajustados)
-  expect_type(results_cw, "list")
-  expect_true(nrow(results_cw$metrics) > 0)
-  expect_true(length(results_cw$selected_models) >= 1)
+  expect_type(results_up, "list")
+  expect_true(nrow(results_up$metrics) > 0)
+  expect_true(length(results_up$selected_models) >= 1)
 })
 
 
-test_that("class_balance_method = 'downsample' remains numerically unaffected by the class_weights refactor", {
+test_that("class_balance_method = 'smote' runs end-to-end when enough minority samples are available", {
+  # SMOTE precisa de pelo menos neighbors+1 (padrao 6) amostras da classe
+  # minoritaria por resample -- este teste usa um dataset balanceado
+  # (20/20) especificamente para garantir que esse minimo seja cumprido
+  # com folga; o comportamento sob desbalanceamento severo (onde SMOTE
+  # pode falhar) e' o que resultados$tuning_failures existe para capturar,
+  # nao algo que este smoke test tenta forcar.
+  set.seed(852)
+  n_samples <- 40
+  n_taxa <- 10
+
+  otu <- matrix(rpois(n_samples * n_taxa, lambda = 10), nrow = n_samples, ncol = n_taxa)
+  otu[21:40, 1:5] <- otu[21:40, 1:5] + 50
+
+  rownames(otu) <- paste0("Sample", seq_len(n_samples))
+  colnames(otu) <- paste0("Taxa", seq_len(n_taxa))
+
+  meta <- data.frame(
+    ID = rownames(otu),
+    Group = factor(rep(c("Control", "Disease"), each = n_samples / 2))
+  )
+  rownames(meta) <- meta$ID
+
+  suppressWarnings({
+    results_smote <- RUMBLE(
+      input = otu,
+      metadata = meta,
+      outcome_var = "Group",
+      class_of_interest = "Disease",
+      run_da = FALSE,
+      tax_level = NULL,
+      n_cores = 1,
+      outer_folds = 2,
+      grid_size = 1,
+      cv_folds = 2,
+      shap_reps = 1,
+      top_n = 2,
+      verbose = FALSE,
+      shap_model = "consensus",
+      xgb_trees = 5,
+      rf_trees = 5,
+      class_balance_method = "smote",
+      apply_stability_filter = FALSE
+    )
+  })
+
+  expect_type(results_smote, "list")
+  expect_true(nrow(results_smote$metrics) > 0)
+  expect_true(length(results_smote$selected_models) >= 1)
+})
+
+
+test_that("class_balance_method = 'downsample' remains numerically unaffected by the class_balance_method refactor", {
   # Este teste documenta a garantia central do commit: o caminho
   # 'downsample' (usado no artigo) nao deve mudar de comportamento so'
-  # porque 'class_weights' foi introduzido/substituiu 'case_weights'.
+  # porque outras opcoes de class_balance_method foram adicionadas/removidas
+  # ('upsample'/'smote' adicionados, 'class_weights' removido).
   # Nao compara numeros exatos (isso e' feito manualmente via
   # vignettes/teste.R contra o baseline do artigo, que usa dados reais),
   # mas garante que a API e a forma dos outputs continuam identicas.
@@ -305,8 +361,9 @@ test_that("class_balance_method = 'downsample' remains numerically unaffected by
 
   # Com a mesma semente e class_balance_method = "downsample", dois runs
   # devem produzir metricas de teste identicas -- isso so' e' verdade se o
-  # refactor de class_weights nao vazou nenhum efeito colateral para o
-  # caminho downsample.
+  # refactor de class_balance_method (adicao de upsample/smote, remocao de
+  # class_weights) nao vazou nenhum efeito colateral para o caminho
+  # downsample.
   expect_equal(res_a$metrics, res_b$metrics)
   expect_equal(res_a$cv_metrics, res_b$cv_metrics)
   expect_equal(res_a$integrated_table, res_b$integrated_table)
@@ -362,4 +419,119 @@ expect_true(all(c("Model", "Fold", "Metric", "CV_Mean", "CV_StdErr") %in% colnam
 
 # A tabela não deve estar vazia
 expect_true(nrow(results_cv$cv_metrics) > 0)
+})
+
+
+test_that(".tuneModels() records real diagnostics for a model that fails to tune, without dropping the others", {
+  # Regression test for the silent-failure-masking bug found on 14/09: a
+  # model that fails inside tune_grid()/select_best() used to vanish with
+  # only a generic warning() that disappears once the session ends. This
+  # forces a deterministic hard failure (an object that is not a workflow
+  # at all, so tune::tune_grid() errors immediately, before touching any
+  # resample) alongside one working model, and checks that (a) the working
+  # model is unaffected, (b) the failing one still returns NULL (unchanged
+  # external contract), and (c) the failure is captured with the real
+  # model name, fold id, and a non-empty error message via the
+  # tuning_failures attribute -- not just a console warning.
+  set.seed(42)
+  train_data <- data.frame(
+    Group = factor(rep(c("A", "B"), each = 10)),
+    X1 = rnorm(20)
+  )
+
+  good_model <- parsnip::set_mode(
+    parsnip::set_engine(parsnip::logistic_reg(), "glm"),
+    "classification"
+  )
+  good_wf <- workflows::add_formula(
+    workflows::add_model(workflows::workflow(), good_model),
+    Group ~ X1
+  )
+
+  result <- suppressWarnings(
+    .tuneModels(
+      list(GOOD = good_wf, BROKEN = "not_a_real_workflow"),
+      train_data, "Group",
+      grid_size = 2, cv_folds = 2, n_cores = 1, seed = 1, fold_id = "TestFold"
+    )
+  )
+
+  expect_false(is.null(result$GOOD))
+  expect_true(is.null(result$BROKEN))
+
+  failures <- attr(result, "tuning_failures")
+  expect_true(is.list(failures))
+  expect_true("BROKEN" %in% names(failures))
+  expect_false("GOOD" %in% names(failures))
+  expect_identical(failures$BROKEN$model, "BROKEN")
+  expect_identical(failures$BROKEN$fold_id, "TestFold")
+  expect_true(is.character(failures$BROKEN$error))
+  expect_true(nchar(failures$BROKEN$error) > 0)
+})
+
+
+test_that("exported model_metrics.tsv carries per-model fold-reliability columns", {
+  # Regression test for the masked-aggregation bug found on 14/09: a model
+  # that only tuned successfully in some outer folds used to look
+  # identical, in the aggregated table, to one that succeeded in every
+  # fold. With this well-separated synthetic dataset every model is
+  # expected to tune successfully in every outer fold, so this checks that
+  # the new n_folds_used/n_folds_total columns exist and, in this
+  # non-degenerate case, agree with outer_folds -- not that any particular
+  # model fails (that is exercised directly on .tuneModels() above).
+  set.seed(135)
+  n_samples <- 40
+  n_taxa <- 10
+
+  otu <- matrix(rpois(n_samples * n_taxa, lambda = 10), nrow = n_samples, ncol = n_taxa)
+  otu[21:40, 1:5] <- otu[21:40, 1:5] + 50
+
+  rownames(otu) <- paste0("Sample", seq_len(n_samples))
+  colnames(otu) <- paste0("Taxa", seq_len(n_taxa))
+
+  meta <- data.frame(
+    ID = rownames(otu),
+    Group = factor(rep(c("Control", "Disease"), each = n_samples / 2))
+  )
+  rownames(meta) <- meta$ID
+
+  out_dir <- withr::local_tempdir()
+
+  suppressWarnings({
+    results <- RUMBLE(
+      input = otu,
+      metadata = meta,
+      outcome_var = "Group",
+      class_of_interest = "Disease",
+      run_da = FALSE,
+      tax_level = NULL,
+      n_cores = 1,
+      outer_folds = 2,
+      grid_size = 1,
+      cv_folds = 2,
+      shap_reps = 1,
+      top_n = 2,
+      verbose = FALSE,
+      shap_model = "consensus",
+      xgb_trees = 5,
+      rf_trees = 5,
+      class_balance_method = "downsample",
+      apply_stability_filter = FALSE,
+      output_dir = out_dir,
+      project_name = "test_fold_reliability"
+    )
+  })
+
+  expect_true("tuning_failures" %in% names(results))
+  expect_true(is.data.frame(results$tuning_failures))
+  if (nrow(results$tuning_failures) > 0) {
+    expect_true(all(c("fold", "model", "error") %in% colnames(results$tuning_failures)))
+  }
+
+  metrics_file <- file.path(out_dir, "test_fold_reliability_model_metrics.tsv")
+  expect_true(file.exists(metrics_file))
+
+  metrics_table <- readr::read_tsv(metrics_file, show_col_types = FALSE)
+  expect_true(all(c("n_folds_used", "n_folds_total") %in% colnames(metrics_table)))
+  expect_true(all(metrics_table$n_folds_total == 2))
 })

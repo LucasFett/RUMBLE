@@ -122,6 +122,15 @@ runDifferentialAbundance <- function(counts,
 
 #' Internal: Run ANCOM-BC Analysis
 #'
+#' @param counts A numeric matrix with samples as rows and taxa as columns
+#'   (raw counts).
+#' @param metadata A data.frame with sample metadata, rownames matching
+#'   \code{counts}.
+#' @param target_var Character. Name of the binary outcome variable in
+#'   \code{metadata}.
+#' @param verbose Logical. If \code{TRUE} (default), prints progress messages.
+#' @return A data.frame with standardized columns \code{Taxon}, \code{logFC},
+#'   \code{p_val}, \code{adj_p_val} (see \code{\link{runDifferentialAbundance}}).
 #' @keywords internal
 .run_ancombc <- function(counts, metadata, target_var, verbose = TRUE) {
 
@@ -225,6 +234,15 @@ runDifferentialAbundance <- function(counts,
 
 #' Internal: Run ALDEx2 Analysis
 #'
+#' @param counts A numeric matrix with samples as rows and taxa as columns
+#'   (raw counts).
+#' @param metadata A data.frame with sample metadata, rownames matching
+#'   \code{counts}.
+#' @param target_var Character. Name of the binary outcome variable in
+#'   \code{metadata}.
+#' @param verbose Logical. If \code{TRUE} (default), prints progress messages.
+#' @return A data.frame with standardized columns \code{Taxon}, \code{logFC},
+#'   \code{p_val}, \code{adj_p_val} (see \code{\link{runDifferentialAbundance}}).
 #' @keywords internal
 .run_aldex2 <- function(counts, metadata, target_var, verbose = TRUE) {
 
@@ -279,6 +297,15 @@ runDifferentialAbundance <- function(counts,
 
 #' Internal: Run Wilcoxon Analysis
 #'
+#' @param counts A numeric matrix with samples as rows and taxa as columns
+#'   (raw counts).
+#' @param metadata A data.frame with sample metadata, rownames matching
+#'   \code{counts}.
+#' @param target_var Character. Name of the binary outcome variable in
+#'   \code{metadata}.
+#' @param verbose Logical. If \code{TRUE} (default), prints progress messages.
+#' @return A data.frame with standardized columns \code{Taxon}, \code{logFC},
+#'   \code{p_val}, \code{adj_p_val} (see \code{\link{runDifferentialAbundance}}).
 #' @keywords internal
 .run_wilcoxon <- function(counts, metadata, target_var, verbose = TRUE) {
 

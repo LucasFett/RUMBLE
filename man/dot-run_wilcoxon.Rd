@@ -6,6 +6,22 @@
 \usage{
 .run_wilcoxon(counts, metadata, target_var, verbose = TRUE)
 }
+\arguments{
+\item{counts}{A numeric matrix with samples as rows and taxa as columns
+(raw counts).}
+
+\item{metadata}{A data.frame with sample metadata, rownames matching
+\code{counts}.}
+
+\item{target_var}{Character. Name of the binary outcome variable in
+\code{metadata}.}
+
+\item{verbose}{Logical. If \code{TRUE} (default), prints progress messages.}
+}
+\value{
+A data.frame with standardized columns \code{Taxon}, \code{logFC},
+\code{p_val}, \code{adj_p_val} (see \code{\link{runDifferentialAbundance}}).
+}
 \description{
 Internal: Run Wilcoxon Analysis
 }

@@ -12,7 +12,9 @@ evaluateInterModelConsistency(shap_raw, top_n_jaccard = 20)
 \item{top_n_jaccard}{Integer. Number of top features to use for Jaccard calculation.}
 }
 \value{
-A data.frame with pairwise model comparisons, or NULL if < 2 models.
+A data.frame with pairwise model comparisons (including an
+\code{n_models_in_pool} column recording how many models fed the
+comparison), or NULL if < 2 models.
 }
 \description{
 Calculates the Jaccard similarity (on the top features) and the Spearman

@@ -2,6 +2,7 @@
 ^\.Rproj\.user$
 ^vignettes/results$
 ^vignettes/vignette_output$
+^vignette_output$
 ^vignettes/.*_files$
 ^vignettes/.*\.png$
 ^RUMBLE\.BiocCheck$

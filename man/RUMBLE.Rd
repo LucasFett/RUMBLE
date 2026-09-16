@@ -27,12 +27,13 @@ RUMBLE(
   min_fold_frequency = 0.7,
   remove_unclassified = FALSE,
   unclassified_patterns = "uncultured|unknown|unclassified",
-  class_balance_method = c("downsample", "class_weights", "none"),
+  class_balance_method = c("downsample", "upsample", "smote", "none"),
   apply_stability_filter = FALSE,
   seed = 42L,
   verbose = TRUE,
   shap_method = "exact",
   shap_model = "all",
+  models = "all",
   metric_cutoffs = NULL,
   run_da = TRUE,
   da_method = c("wilcoxon", "ancombc", "aldex2")
@@ -121,12 +122,21 @@ Default: \code{"uncultured|unknown|unclassified"}.}
 
 \item{class_balance_method}{Character. Method for handling class imbalance during
 model training. Options are \code{"downsample"} (default, reduces majority
-class to match minority class size), \code{"class_weights"} (applies native
-per-class weighting at the engine level -- \code{ranger::class.weights} for
-RF and \code{xgboost::scale_pos_weight} for XGB -- preserving 100 percent of
-the training data; ENET and KNN have no native per-class weighting mechanism
-and are fit unweighted under this mode, see \code{.buildWorkflows()}), or
-\code{"none"} (no balancing, useful for already-balanced data).}
+class to match minority class size), \code{"upsample"} (duplicates
+minority-class rows up to majority class size -- keeps all data, no
+synthetic values, the most robust option when the minority class is very
+small), \code{"smote"} (generates synthetic minority-class rows by
+interpolating between nearest neighbors -- keeps all majority-class data,
+but requires at least \code{neighbors + 1}, 6 by default, minority-class
+samples in every resample; can fail under severe imbalance, in which case
+the failure is recorded rather than silent, see \code{tuning_failures} in
+the return value), or \code{"none"} (no balancing, useful for
+already-balanced data). All four options are recipe-level and therefore
+act identically on all four base learners (RF, XGB, ENET, KNN); an
+earlier engine-level \code{"class_weights"} mode was removed after
+empirical testing showed it had no measurable practical effect for RF
+and no native equivalent for ENET/KNN (see \code{.buildWorkflows()} for
+the full empirical detail).}
 
 \item{apply_stability_filter}{Logical. Whether to filter features based on
 \code{min_fold_frequency} in the final biomarker table and plots (default \code{FALSE}).
@@ -144,6 +154,19 @@ appearing in at least \code{min_fold_frequency} fraction of folds are included.}
 profiles are generated. Use \code{"all"} (default) to generate for every
 model, \code{"consensus"} to skip model-specific plots, or provide
 specific model names (e.g., \code{c("RF", "XGB")}).}
+
+\item{models}{Character vector restricting which of the four base
+learners (\code{"RF"}, \code{"XGB"}, \code{"ENET"}, \code{"KNN"}) are
+trained, tuned, and carried through to the consensus and explainability
+stages. Use \code{"all"} (default) to train the full pool, or a subset
+(e.g., \code{models = c("RF", "XGB")}) to restrict training to only
+those algorithms -- useful when an analysis is scoped to a specific
+subset of models, or when the cost of fitting all four is not
+warranted. Filtering happens once, right after workflow construction
+and before tuning, so every downstream step (metric aggregation,
+\code{metric_cutoffs}, SHAP, consensus, and all diagnostics) operates
+transparently on however many models remain, exactly as it already
+does when a model is dropped by \code{metric_cutoffs}.}
 
 \item{metric_cutoffs}{Named numeric vector. Optional quality filter for
 models based on performance metrics. Default is \code{NULL} (no filtering).}
@@ -165,11 +188,18 @@ A named list with the following elements:
 \item \code{selected_models}: Character vector of models used for
 interpretability after applying \code{metric_cutoffs}.
 \item \code{da_results}: Data.frame with differential abundance results.
-\item \code{shap_overfitting}: Train vs test SHAP stability metrics.
 \item \code{model_consistency}: Inter-model agreement metrics.
 \item \code{shap_consistency}: Inter-fold SHAP stability metrics.
 \item \code{feature_frequency}: Feature selection frequency across folds.
 \item \code{hyperparameter_stability}: Hyperparameter variance summary.
+\item \code{tuning_failures}: Data.frame logging every model/fold
+combination whose inner-loop tuning failed (columns \code{fold},
+\code{model}, \code{error}), with the real underlying error
+message. Empty (0 rows) if every model tuned successfully in
+every fold. See also the \code{n_folds_used}/\code{n_folds_total}
+columns added to the exported \verb{*_model_metrics.tsv} file,
+which record, per model, how many of the outer folds actually
+produced a usable fit.
 }
 }
 \description{

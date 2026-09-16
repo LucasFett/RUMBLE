@@ -13,6 +13,7 @@ computeFeatureImportance(
   repetitions = 10L,
   n_cores = 1L,
   shap_method = "exact",
+  compute_permutation = TRUE,
   verbose = TRUE
 )
 }
@@ -35,13 +36,24 @@ computeFeatureImportance(
 \item{shap_method}{Character. Method for SHAP calculation: \code{"exact"}
 or \code{"fast"}.}
 
+\item{compute_permutation}{Logical. Whether to also compute permutation
+importance (default \code{TRUE}, matching prior behavior). Callers that
+only need SHAP values -- for example \code{\link{RUMBLE_crossCohort}}'s
+\code{compute_shap} option, which explains transferred predictions
+rather than the model's own training/test folds, and for which
+permutation importance would not be meaningful -- can set this to
+\code{FALSE} to skip the permutation step entirely and save the
+corresponding computation time.}
+
 \item{verbose}{Logical. Whether to print progress messages.}
 }
 \value{
 A named list containing:
 \itemize{
-\item \code{permutation_raw}: Raw permutation importance data.
+\item \code{permutation_raw}: Raw permutation importance data. Empty
+data.frame when \code{compute_permutation = FALSE}.
 \item \code{permutation_top}: Top features by permutation importance.
+Empty data.frame when \code{compute_permutation = FALSE}.
 \item \code{shap_raw}: Raw SHAP values (unscaled).
 \item \code{shap_top}: Top features by SHAP values per model.
 }

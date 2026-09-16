@@ -125,7 +125,7 @@ The table below summarizes the most relevant arguments for practical use and rev
 | Argument | Analytical role | Default |
 |---|---|---|
 | `tax_level` | Aggregates taxa at a chosen taxonomic rank | `NULL` |
-| `class_balance_method` | Controls class imbalance handling (`"downsample"`, `"class_weights"`, or `"none"`) | `"downsample"` |
+| `class_balance_method` | Controls class imbalance handling (`"downsample"`, `"upsample"`, `"smote"`, or `"none"`) | `"downsample"` |
 | `apply_stability_filter` | Filters unstable features from final interpretations based on `min_fold_frequency` | `FALSE` |
 | `grid_size` | Controls tuning intensity | `30` |
 | `shap_reps` | Number of repetitions for SHAP and permutation importance | `25` |
@@ -134,7 +134,9 @@ The table below summarizes the most relevant arguments for practical use and rev
 | `shap_model` | Controls which model-specific SHAP profiles are generated | `"all"` |
 | `output_dir` | Directory used for automatic export of plots and tables | `NULL` |
 
-**Note:** SHAP importance is always computed on both the training and test partitions internally; there is no `shap_data` argument to choose between them. The test-set signature is used as the primary consensus source when available (`results$importance$global_importance_test`), and the training-set signature is retained for the overfitting diagnostic (`results$shap_overfitting`).
+**Note:** SHAP importance is always computed on both the training and test partitions internally; there is no `shap_data` argument to choose between them. The test-set signature is used as the primary consensus source when available (`results$importance$global_importance_test`), and the training-set signature is retained for audit/debugging purposes (`results$importance$global_importance_train`).
+
+**Note on `class_balance_method`:** all four options are recipe steps and therefore act identically on all four base learners (RF, XGB, ENET, KNN). `"downsample"` discards majority-class rows; `"upsample"` duplicates minority-class rows instead (keeps all data, no synthetic values, most robust with a very small minority class); `"smote"` generates synthetic minority-class rows by interpolating between nearest neighbors (keeps all majority-class data, but needs at least 6 minority-class samples -- `neighbors + 1`, default `neighbors = 5` -- in every resample, so it can fail under severe imbalance; that failure is recorded in `results$tuning_failures` rather than silently dropped); `"none"` applies no balancing at all. An earlier engine-level `"class_weights"` mode (`ranger::class.weights` for RF, `xgboost::scale_pos_weight` for XGB) has been removed: it was only ever confirmed to measurably affect predictions for **XGB**. For **RF**, `ranger::class.weights` was passed through to the engine correctly (verified via `parsnip::translate()`), but had no measurable practical effect, because `parsnip` always fits a `ranger` *probability* forest for classification, and `class.weights` in that mode only nudges the splitting rule rather than reweighting the final prediction the way it does in `ranger`'s plain classification mode -- confirmed empirically across 20 synthetic replicates, including with weights 10x more extreme than that mode computed by default, with no change in minority-class recall either way. ENET and KNN never had a native per-class weighting mechanism at all. `"upsample"` and `"smote"` were added specifically to give a method that works uniformly across every model, which `"class_weights"` could not.
 
 ---
 
@@ -151,7 +153,6 @@ The table below summarizes the most relevant arguments for practical use and rev
 | `plots` | Performance and interpretability plots (see below) |
 | `selected_models` | Models retained for interpretability after applying `metric_cutoffs` |
 | `hyperparameters` | Best hyperparameter configuration selected per model, per outer fold |
-| `shap_overfitting` | Train-vs-test SHAP ranking correlation per model (explanation stability diagnostic) |
 | `model_consistency` | Pairwise inter-model agreement (Jaccard similarity, Spearman correlation) on SHAP rankings |
 | `da_results` | Differential abundance results (only if `run_da = TRUE`) |
 | `integrated_table` | Final consensus biomarker table (SHAP magnitude, direction, prevalence, DA effect size) |
@@ -159,8 +160,11 @@ The table below summarizes the most relevant arguments for practical use and rev
 | `feature_frequency` | Per-model and consensus top-N selection frequency across outer folds (always unfiltered, regardless of `apply_stability_filter`) |
 | `hyperparameter_stability` | Variance of selected hyperparameters across outer folds |
 | `metrics_per_fold` | Raw per-fold performance metrics (before summarization into `metrics`) |
+| `tuning_failures` | Log of every model/fold whose inner-loop tuning failed, with the real error message (`fold`, `model`, `error`); empty if none did |
 
 In practice, this means that the interpretability stage does not need to include every trained model. The `selected_models` object explicitly records which algorithms were considered eligible for the final interpretation layer.
+
+**Note on tuning failures:** a model can fail to tune in some (or all) outer folds -- most commonly XGBoost under severe class imbalance with very few minority-class samples. This no longer disappears silently: `tuning_failures` records it programmatically, and the exported `<project_name>_model_metrics.tsv` file carries `n_folds_used`/`n_folds_total` columns per model, so an aggregate built from fewer folds than expected (or a model that is entirely absent, `n_folds_used = 0`) is visible in the file itself rather than looking identical to a normal full-fold average. When any failure is recorded, a separate `<project_name>_tuning_failures.tsv` file is also written.
 
 ---
 
@@ -253,8 +257,8 @@ When `output_dir` is defined, the package automatically writes plots and tables 
 |---|---|
 | Global metrics | `*_model_metrics.tsv` |
 | Inner CV metrics | `*_cv_metrics.tsv` |
-| Consensus SHAP | `*_shap_global_spearman.tsv` |
-| Model-specific SHAP | `*_shap_model_spearman.tsv` |
+| Consensus SHAP | `*_shap_global_consensus.tsv` |
+| Model-specific SHAP | `*_shap_model_specific.tsv` |
 | Permutation importance | `*_permutation_top.tsv` |
 | Global figures | `*_roc.png`, `*_cm.png`, `*_oof_density.png`, `*_shap_spearman.png` |
 | Model-specific figures | `*_RF_shap_spearman.png`, `*_XGB_shap_beeswarm.png`, and related outputs |

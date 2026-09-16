@@ -2,4 +2,6 @@
 inst/doc
 /doc/
 /Meta/
+/vignette_output/
+.Rhistory
 vignettes/vignette_output/

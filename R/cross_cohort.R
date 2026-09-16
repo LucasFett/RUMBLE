@@ -207,6 +207,32 @@ NULL
 #'   algorithm) unit before normalization, matching the \code{w_min = 0.01}
 #'   convention already used for \code{global_weights} in the main
 #'   consensus step. Default \code{0.01}.
+#' @param compute_shap Logical. Whether to also compute SHAP-based
+#'   explainability for the transferred predictions (default \code{FALSE}).
+#'   When \code{TRUE}, for every (fold, algorithm) unit that produced a
+#'   prediction, a DALEX explainer is built from that fold's own fitted
+#'   model (background data: the fold's own training partition, exactly as
+#'   \code{\link{createExplainers}} does inside \code{\link{RUMBLE}}), and
+#'   SHAP values are computed for every target-cohort sample via
+#'   \code{\link{computeFeatureImportance}} (permutation importance is
+#'   skipped -- it is not meaningful for a transfer prediction). This is as
+#'   expensive as the SHAP step inside \code{\link{RUMBLE}} itself, repeated
+#'   once per outer fold of the source cohort, so it is opt-in rather than
+#'   the default. See \code{shap_method}/\code{shap_reps}/\code{n_cores}
+#'   below to control that cost.
+#' @param shap_method Character, \code{"exact"} (default) or \code{"fast"}.
+#'   Only used when \code{compute_shap = TRUE}; forwarded as-is to
+#'   \code{\link{computeFeatureImportance}}.
+#' @param shap_reps Integer. Number of SHAP repetitions per observation
+#'   (default 25, matching \code{\link{RUMBLE}}'s own default). Only used
+#'   when \code{compute_shap = TRUE}.
+#' @param top_n Integer. Number of top taxa retained in
+#'   \code{shap_consensus} tables (default 20, matching
+#'   \code{\link{RUMBLE}}'s own default). Only used when
+#'   \code{compute_shap = TRUE}.
+#' @param n_cores Integer. Cores for the (non-XGBoost) parallel SHAP
+#'   backend inside \code{\link{computeFeatureImportance}} (default 1).
+#'   Only used when \code{compute_shap = TRUE}.
 #' @param verbose Logical. Whether to print progress messages (default
 #'   \code{TRUE}).
 #'
@@ -218,12 +244,26 @@ NULL
 #'     \code{pred_class}), \code{metrics} (data.frame, same metric set as
 #'     \code{\link{RUMBLE}}'s own fold evaluation: f_meas, accuracy,
 #'     bal_accuracy, mcc, roc_auc), \code{fold_weights} (named numeric,
-#'     the normalized per-fold weight actually used), and
-#'     \code{taxa_alignment} (data.frame, one row per fold, reporting
-#'     vocabulary size and how much of it was found in the target cohort).
-#'   \item \code{overall}: same structure as one \code{per_model} entry,
-#'     but pooling every (fold, algorithm) unit across all algorithms in
-#'     \code{models} into a single weighted combination.
+#'     the normalized per-fold weight actually used), \code{taxa_alignment}
+#'     (data.frame, one row per fold, reporting vocabulary size and how
+#'     much of it was found in the target cohort), and, only when
+#'     \code{compute_shap = TRUE}, \code{shap_consensus} (data.frame:
+#'     \code{variable}, \code{mean_abs_contribution}, \code{SHAP_Rho} --
+#'     this algorithm's per-fold SHAP values combined into one profile per
+#'     taxon using the same fold weights as the predictions above) and
+#'     \code{shap_raw} (data.frame: one row per target sample x taxon,
+#'     \code{contribution} and \code{feature_value} already combined
+#'     across folds; can be large).
+#'   \item \code{overall}: same structure as one \code{per_model} entry
+#'     for \code{predictions}/\code{metrics}/\code{fold_weights}, pooling
+#'     every (fold, algorithm) unit across all algorithms in \code{models}
+#'     into a single weighted combination. When \code{compute_shap = TRUE},
+#'     also carries \code{shap_consensus}/\code{shap_raw}, built by
+#'     Min-Max-scaling each algorithm's per-observation SHAP magnitudes
+#'     (mirroring the intra-model normalization in Equation 5 of the
+#'     manuscript) and then weighting across algorithms by that algorithm's
+#'     own transfer-prediction MCC (via \code{.mccWeightForUnit()}, the same
+#'     helper already used for the per-fold weights above).
 #'   \item \code{models_used}: character vector of algorithms actually
 #'     used (a model requested but never found in any fold is dropped with
 #'     a warning, not an error).
@@ -246,11 +286,18 @@ RUMBLE_crossCohort <- function(fold_results,
                                pseudocount = 1e-6,
                                models = NULL,
                                w_min = 0.01,
+                               compute_shap = FALSE,
+                               shap_method = "exact",
+                               shap_reps = 25L,
+                               top_n = 20L,
+                               n_cores = 1L,
                                verbose = TRUE) {
 
   msg <- function(...) {
     if (verbose) message(...)
   }
+
+  shap_method <- match.arg(shap_method, c("exact", "fast"))
 
   ## ==================================================================
   ## 1. Load / validate fold_results
@@ -372,12 +419,25 @@ RUMBLE_crossCohort <- function(fold_results,
 
   per_model <- list()
 
+  # SHAP accumulators, only populated when compute_shap = TRUE.
+  # combined_shap_by_model[[model_name]]: this model's per-(target sample,
+  # taxon) SHAP contribution, already fold-combined (see section 3 below) --
+  # the input to both this model's own shap_consensus and, pooled across
+  # models, the "overall" shap_consensus in section 4.
+  # model_weight_raw[[model_name]]: this model's own transfer-prediction
+  # MCC-derived weight (via .mccWeightForUnit()), used only to combine
+  # models in section 4 -- unrelated to the per-fold weights used within a
+  # single model's own consensus.
+  combined_shap_by_model <- list()
+  model_weight_raw <- list()
+
   for (model_name in models) {
     msg("\n--- Cross-cohort transfer: model '", model_name, "' ---")
 
     fold_probs   <- list()
     fold_weights <- numeric(0)
     alignment_rows <- list()
+    fold_shap_list <- list()
 
     for (fr in fold_results) {
       fold_id <- fr$fold_id
@@ -433,6 +493,44 @@ RUMBLE_crossCohort <- function(fold_results,
 
       unit_probs[[length(unit_probs) + 1L]]   <- prob_positive
       unit_weights[length(unit_weights) + 1L] <- w
+
+      if (compute_shap) {
+        msg("    Fold ", fold_id, ": computing SHAP for the transferred predictions...")
+        explainer <- createExplainers(
+          stats::setNames(list(mod_entry), model_name),
+          data = fr$train_data,
+          target_var = source_outcome_col,
+          class_of_interest = source_positive_level,
+          verbose = FALSE
+        )
+        shap_fold <- tryCatch(
+          computeFeatureImportance(
+            explainer,
+            data = aligned_clr,
+            target_var = source_outcome_col,
+            class_of_interest = source_positive_level,
+            top_n = top_n,
+            repetitions = shap_reps,
+            n_cores = n_cores,
+            shap_method = shap_method,
+            compute_permutation = FALSE,
+            verbose = FALSE
+          )$shap_raw,
+          error = function(e) {
+            warning(
+              "Fold ", fold_id, " (model '", model_name, "'): SHAP computation ",
+              "failed (", conditionMessage(e), "), skipped for this unit.",
+              call. = FALSE
+            )
+            NULL
+          }
+        )
+        if (!is.null(shap_fold) && nrow(shap_fold) > 0L) {
+          shap_fold$fold   <- fold_id
+          shap_fold$weight <- w
+          fold_shap_list[[length(fold_shap_list) + 1L]] <- shap_fold
+        }
+      }
     }
 
     if (length(fold_probs) == 0L) {
@@ -445,11 +543,51 @@ RUMBLE_crossCohort <- function(fold_results,
       target_outcome, target_ids
     )
 
+    # SHAP: collapse the fold axis, per (target sample, taxon), using the
+    # SAME fold weights already used to combine this model's predicted
+    # probabilities above -- a fold whose model is trusted more for its
+    # prediction is trusted proportionally more for its explanation too.
+    # observation_id in shap_raw is a 1-based row index into aligned_clr,
+    # which is always ordered by target_ids regardless of that fold's
+    # vocabulary, so observation_id is directly comparable across folds
+    # for the same model without any re-alignment.
+    shap_consensus_model <- NULL
+    shap_raw_model <- NULL
+    if (compute_shap && length(fold_shap_list) > 0L) {
+      pooled_fold_shap <- dplyr::bind_rows(fold_shap_list)
+
+      shap_raw_model <- pooled_fold_shap %>%
+        dplyr::group_by(observation_id, variable) %>%
+        dplyr::summarize(
+          contribution  = stats::weighted.mean(contribution, w = weight),
+          feature_value = stats::weighted.mean(feature_value, w = weight),
+          n_folds       = dplyr::n(),
+          .groups = "drop"
+        ) %>%
+        dplyr::mutate(sample_id = target_ids[observation_id]) %>%
+        dplyr::select(sample_id, observation_id, variable, contribution, feature_value, n_folds)
+
+      shap_consensus_model <- shap_raw_model %>%
+        dplyr::group_by(variable) %>%
+        dplyr::summarize(
+          mean_abs_contribution = mean(abs(contribution), na.rm = TRUE),
+          SHAP_Rho = .compute_direction_internal(feature_value, contribution),
+          .groups = "drop"
+        ) %>%
+        dplyr::arrange(dplyr::desc(mean_abs_contribution)) %>%
+        utils::head(top_n)
+
+      combined_shap_by_model[[model_name]] <- shap_raw_model
+      model_weight_raw[[model_name]] <- .mccWeightForUnit(combined$metrics, w_min = w_min)
+    }
+
     per_model[[model_name]] <- list(
       predictions    = combined$predictions,
       metrics        = combined$metrics,
       fold_weights   = fold_weights / sum(fold_weights),
-      taxa_alignment = dplyr::bind_rows(alignment_rows)
+      taxa_alignment = dplyr::bind_rows(alignment_rows),
+      shap_consensus = shap_consensus_model,
+      shap_raw       = shap_raw_model
     )
 
     msg(
@@ -471,10 +609,56 @@ RUMBLE_crossCohort <- function(fold_results,
     unit_probs, unit_weights, class_of_interest, negative_class,
     target_outcome, target_ids
   )
+
+  # SHAP: combine the per-model, fold-already-collapsed consensus tables
+  # (combined_shap_by_model, section 3 above) across algorithms, replicating
+  # the same two-step scheme Equation 5 of the manuscript already uses for
+  # the within-cohort consensus -- (1) Min-Max scale each model's raw
+  # per-observation |contribution| to [0,1], since raw SHAP magnitudes are
+  # not comparable across model families; (2) weighted-average the scaled
+  # magnitude, and separately the (unscaled) direction, across models using
+  # an MCC-derived per-model weight, floored at w_min and normalized to sum
+  # to 1. The weight here is each model's OWN transfer-prediction MCC
+  # (combined$metrics computed per model above), not a fold weight -- a
+  # different axis of aggregation from section 3's per-model consensus.
+  overall_shap_consensus <- NULL
+  overall_shap_raw <- NULL
+  if (compute_shap && length(combined_shap_by_model) > 0L) {
+    all_model_shap <- dplyr::bind_rows(combined_shap_by_model, .id = "model")
+
+    model_weights <- pmax(unlist(model_weight_raw), w_min)
+    model_weights <- model_weights / sum(model_weights)
+
+    all_model_shap_scaled <- all_model_shap %>%
+      dplyr::group_by(model) %>%
+      dplyr::mutate(
+        abs_contribution = abs(contribution),
+        scaled_abs_contribution = (abs_contribution - min(abs_contribution, na.rm = TRUE)) /
+          (max(abs_contribution, na.rm = TRUE) - min(abs_contribution, na.rm = TRUE) + 1e-9),
+        weight = model_weights[model]
+      ) %>%
+      dplyr::ungroup()
+
+    overall_shap_consensus <- all_model_shap_scaled %>%
+      dplyr::group_by(variable) %>%
+      dplyr::summarize(
+        mean_abs_contribution = stats::weighted.mean(scaled_abs_contribution, w = weight, na.rm = TRUE),
+        SHAP_Rho = .compute_direction_internal(feature_value, contribution, weight = weight),
+        n_models = dplyr::n_distinct(model),
+        .groups = "drop"
+      ) %>%
+      dplyr::arrange(dplyr::desc(mean_abs_contribution)) %>%
+      utils::head(top_n)
+
+    overall_shap_raw <- all_model_shap
+  }
+
   overall <- list(
-    predictions  = overall_combined$predictions,
-    metrics      = overall_combined$metrics,
-    fold_weights = unit_weights / sum(unit_weights)
+    predictions    = overall_combined$predictions,
+    metrics        = overall_combined$metrics,
+    fold_weights   = unit_weights / sum(unit_weights),
+    shap_consensus = overall_shap_consensus,
+    shap_raw       = overall_shap_raw
   )
   msg(
     "  Overall: pooled ", length(unit_probs), " (fold x model) unit(s). ",

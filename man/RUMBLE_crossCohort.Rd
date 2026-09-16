@@ -16,6 +16,11 @@ RUMBLE_crossCohort(
   pseudocount = 1e-06,
   models = NULL,
   w_min = 0.01,
+  compute_shap = FALSE,
+  shap_method = "exact",
+  shap_reps = 25L,
+  top_n = 20L,
+  n_cores = 1L,
   verbose = TRUE
 )
 }
@@ -67,6 +72,37 @@ algorithm) unit before normalization, matching the \code{w_min = 0.01}
 convention already used for \code{global_weights} in the main
 consensus step. Default \code{0.01}.}
 
+\item{compute_shap}{Logical. Whether to also compute SHAP-based
+explainability for the transferred predictions (default \code{FALSE}).
+When \code{TRUE}, for every (fold, algorithm) unit that produced a
+prediction, a DALEX explainer is built from that fold's own fitted
+model (background data: the fold's own training partition, exactly as
+\code{\link{createExplainers}} does inside \code{\link{RUMBLE}}), and
+SHAP values are computed for every target-cohort sample via
+\code{\link{computeFeatureImportance}} (permutation importance is
+skipped -- it is not meaningful for a transfer prediction). This is as
+expensive as the SHAP step inside \code{\link{RUMBLE}} itself, repeated
+once per outer fold of the source cohort, so it is opt-in rather than
+the default. See \code{shap_method}/\code{shap_reps}/\code{n_cores}
+below to control that cost.}
+
+\item{shap_method}{Character, \code{"exact"} (default) or \code{"fast"}.
+Only used when \code{compute_shap = TRUE}; forwarded as-is to
+\code{\link{computeFeatureImportance}}.}
+
+\item{shap_reps}{Integer. Number of SHAP repetitions per observation
+(default 25, matching \code{\link{RUMBLE}}'s own default). Only used
+when \code{compute_shap = TRUE}.}
+
+\item{top_n}{Integer. Number of top taxa retained in
+\code{shap_consensus} tables (default 20, matching
+\code{\link{RUMBLE}}'s own default). Only used when
+\code{compute_shap = TRUE}.}
+
+\item{n_cores}{Integer. Cores for the (non-XGBoost) parallel SHAP
+backend inside \code{\link{computeFeatureImportance}} (default 1).
+Only used when \code{compute_shap = TRUE}.}
+
 \item{verbose}{Logical. Whether to print progress messages (default
 \code{TRUE}).}
 }
@@ -79,12 +115,26 @@ A named list:
 \code{pred_class}), \code{metrics} (data.frame, same metric set as
 \code{\link{RUMBLE}}'s own fold evaluation: f_meas, accuracy,
 bal_accuracy, mcc, roc_auc), \code{fold_weights} (named numeric,
-the normalized per-fold weight actually used), and
-\code{taxa_alignment} (data.frame, one row per fold, reporting
-vocabulary size and how much of it was found in the target cohort).
-\item \code{overall}: same structure as one \code{per_model} entry,
-but pooling every (fold, algorithm) unit across all algorithms in
-\code{models} into a single weighted combination.
+the normalized per-fold weight actually used), \code{taxa_alignment}
+(data.frame, one row per fold, reporting vocabulary size and how
+much of it was found in the target cohort), and, only when
+\code{compute_shap = TRUE}, \code{shap_consensus} (data.frame:
+\code{variable}, \code{mean_abs_contribution}, \code{SHAP_Rho} --
+this algorithm's per-fold SHAP values combined into one profile per
+taxon using the same fold weights as the predictions above) and
+\code{shap_raw} (data.frame: one row per target sample x taxon,
+\code{contribution} and \code{feature_value} already combined
+across folds; can be large).
+\item \code{overall}: same structure as one \code{per_model} entry
+for \code{predictions}/\code{metrics}/\code{fold_weights}, pooling
+every (fold, algorithm) unit across all algorithms in \code{models}
+into a single weighted combination. When \code{compute_shap = TRUE},
+also carries \code{shap_consensus}/\code{shap_raw}, built by
+Min-Max-scaling each algorithm's per-observation SHAP magnitudes
+(mirroring the intra-model normalization in Equation 5 of the
+manuscript) and then weighting across algorithms by that algorithm's
+own transfer-prediction MCC (via \code{.mccWeightForUnit()}, the same
+helper already used for the per-fold weights above).
 \item \code{models_used}: character vector of algorithms actually
 used (a model requested but never found in any fold is dropped with
 a warning, not an error).

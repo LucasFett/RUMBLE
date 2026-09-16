@@ -1,7 +1,7 @@
 Package: RUMBLE
 Type: Package
 Title: Reproducible Understanding of Microbiome Biomarkers with Leakage-free Explainability
-Version: 3.2.0
+Version: 3.3.0
 Authors@R: 
     person("Lucas", "Fett", email = "lucas.fett2021@gmail.com",
            role = c("aut", "cre"),
@@ -17,9 +17,10 @@ Description: RUMBLE (Reproducible Understanding of Microbiome Biomarkers with
     compositional microbiome data using centered log-ratio (CLR)
     transformations with strict anti-leakage safeguards. Version 3.1
     introduces inter-fold stability assessment, feature selection frequency
-    analysis, SHAP overfitting diagnostics, hyperparameter stability
-    reporting, cost-sensitive learning for class imbalance, Spearman-based
-    directional metrics, and pooled out-of-fold ROC curves. Descriptive
+    analysis, hyperparameter stability reporting, recipe-level resampling
+    (downsampling, upsampling, SMOTE) for class imbalance, Spearman-based
+    directional metrics, and pooled
+    out-of-fold ROC curves. Descriptive
     direction metrics replace statistically invalid p-values on SHAP
     correlations. Differential abundance integration with ANCOM-BC, ALDEx2,
     and Wilcoxon methods enables rigorous multi-evidence validation of

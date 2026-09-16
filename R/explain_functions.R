@@ -47,11 +47,11 @@ createExplainers <- function(final_models, data, target_var,
   )
 
   # Remove target from features. (Note: the previous version also
-  # excluded a "case_weight" column here, a remnant of the
-  # case-weights-via-data-column approach. That approach was replaced by
-  # native per-engine class_weights (see .buildWorkflows()), which does
-  # not attach any extra column to `data` -- so the exclusion was
-  # simplified back to just target_var.)
+  # excluded a "case_weight" column here, a remnant of an earlier
+  # case-weights-via-data-column approach to class balancing. Class
+  # balancing is now handled entirely at the recipe level (see
+  # .buildRecipe()), so no extra column is ever attached to `data` --
+  # the exclusion is simply target_var.)
   X <- data[, !colnames(data) %in% c(target_var), drop = FALSE]
 
   purrr::imap(final_models, function(model_obj, model_name) {
@@ -93,12 +93,22 @@ createExplainers <- function(final_models, data, target_var,
 #' @param n_cores Number of cores for parallel processing (default 1).
 #' @param shap_method Character. Method for SHAP calculation: \code{"exact"}
 #'   or \code{"fast"}.
+#' @param compute_permutation Logical. Whether to also compute permutation
+#'   importance (default \code{TRUE}, matching prior behavior). Callers that
+#'   only need SHAP values -- for example \code{\link{RUMBLE_crossCohort}}'s
+#'   \code{compute_shap} option, which explains transferred predictions
+#'   rather than the model's own training/test folds, and for which
+#'   permutation importance would not be meaningful -- can set this to
+#'   \code{FALSE} to skip the permutation step entirely and save the
+#'   corresponding computation time.
 #' @param verbose Logical. Whether to print progress messages.
 #'
 #' @return A named list containing:
 #' \itemize{
-#'   \item \code{permutation_raw}: Raw permutation importance data.
+#'   \item \code{permutation_raw}: Raw permutation importance data. Empty
+#'     data.frame when \code{compute_permutation = FALSE}.
 #'   \item \code{permutation_top}: Top features by permutation importance.
+#'     Empty data.frame when \code{compute_permutation = FALSE}.
 #'   \item \code{shap_raw}: Raw SHAP values (unscaled).
 #'   \item \code{shap_top}: Top features by SHAP values per model.
 #' }
@@ -120,6 +130,7 @@ computeFeatureImportance <- function(explainers,
                                      repetitions = 10L,
                                      n_cores = 1L,
                                      shap_method = "exact",
+                                     compute_permutation = TRUE,
                                      verbose = TRUE) {
 
   msg <- function(...) {
@@ -220,31 +231,36 @@ computeFeatureImportance <- function(explainers,
   y_numeric <- ifelse(data[[target_var]] == class_of_interest, 1L, 0L)
 
   # --- 1. PERMUTATION IMPORTANCE ---
-  msg("Computing permutation importance...")
+  if (compute_permutation) {
+    msg("Computing permutation importance...")
 
-  compute_perm_for_model <- function(exp) {
-    parts <- DALEX::model_parts(
-      exp,
-      data = X_data,
-      y = y_numeric,
-      type = "variable_importance",
-      B = repetitions
-    )
-    parts$model <- exp$label
-    parts
-  }
+    compute_perm_for_model <- function(exp) {
+      parts <- DALEX::model_parts(
+        exp,
+        data = X_data,
+        y = y_numeric,
+        type = "variable_importance",
+        B = repetitions
+      )
+      parts$model <- exp$label
+      parts
+    }
 
-  perm_other <- if (length(other_explainers) > 0) {
-    run_map(other_explainers, compute_perm_for_model)
+    perm_other <- if (length(other_explainers) > 0) {
+      run_map(other_explainers, compute_perm_for_model)
+    } else {
+      data.frame()
+    }
+    perm_xgb <- if (length(xgb_explainers) > 0) {
+      run_map_seq(xgb_explainers, compute_perm_for_model)
+    } else {
+      data.frame()
+    }
+    perm <- dplyr::bind_rows(perm_other, perm_xgb)
   } else {
-    data.frame()
+    msg("Skipping permutation importance (compute_permutation = FALSE).")
+    perm <- data.frame()
   }
-  perm_xgb <- if (length(xgb_explainers) > 0) {
-    run_map_seq(xgb_explainers, compute_perm_for_model)
-  } else {
-    data.frame()
-  }
-  perm <- dplyr::bind_rows(perm_other, perm_xgb)
 
 
 
@@ -348,20 +364,24 @@ computeFeatureImportance <- function(explainers,
   msg("Aggregating results (raw SHAP values, no per-fold normalization)...")
 
   ## Top permutation
-  top_perm <- perm %>%
-    dplyr::group_by(model) %>%
-    dplyr::mutate(
-      full_model_loss = mean(dropout_loss[variable == "_full_model_"], na.rm = TRUE)
-    ) %>%
-    dplyr::ungroup() %>%
-    dplyr::filter(!variable %in% c("_full_model_", "_baseline_")) %>%
-    dplyr::mutate(delta_loss = dropout_loss - full_model_loss) %>%
-    dplyr::group_by(model, variable) %>%
-    dplyr::summarize(mean_delta_loss = mean(delta_loss, na.rm = TRUE), .groups = "drop") %>%
-    dplyr::arrange(model, dplyr::desc(mean_delta_loss)) %>%
-    dplyr::group_by(model) %>%
-    dplyr::slice_head(n = top_n) %>%
-    dplyr::ungroup()
+  top_perm <- if (compute_permutation) {
+    perm %>%
+      dplyr::group_by(model) %>%
+      dplyr::mutate(
+        full_model_loss = mean(dropout_loss[variable == "_full_model_"], na.rm = TRUE)
+      ) %>%
+      dplyr::ungroup() %>%
+      dplyr::filter(!variable %in% c("_full_model_", "_baseline_")) %>%
+      dplyr::mutate(delta_loss = dropout_loss - full_model_loss) %>%
+      dplyr::group_by(model, variable) %>%
+      dplyr::summarize(mean_delta_loss = mean(delta_loss, na.rm = TRUE), .groups = "drop") %>%
+      dplyr::arrange(model, dplyr::desc(mean_delta_loss)) %>%
+      dplyr::group_by(model) %>%
+      dplyr::slice_head(n = top_n) %>%
+      dplyr::ungroup()
+  } else {
+    data.frame()
+  }
 
   ## --- 3.1 Direction Metric (Descriptive, NOT a hypothesis test) ---
   ## For each model-variable pair, compute direction as the mean SHAP
@@ -454,49 +474,6 @@ computeFeatureImportance <- function(explainers,
 }
 
 
-#' Evaluate Explainability Overfitting (Train vs Test SHAP)
-#'
-#' Compares the feature importance rankings between training and test sets
-#' using Spearman and Kendall correlations. High correlation indicates that
-#' the model's explanations generalize well (no overfitting of explanations).
-#'
-#' @param shap_raw_train Data.frame of SHAP values from training set.
-#' @param shap_raw_test Data.frame of SHAP values from test set.
-#'
-#' @return A data.frame with per-model correlation metrics.
-#' @export
-evaluateExplainabilityOverfitting <- function(shap_raw_train, shap_raw_test) {
-  models <- unique(shap_raw_train$model)
-
-  purrr::map_dfr(models, function(mod) {
-    train_sub <- shap_raw_train[shap_raw_train$model == mod, ]
-    test_sub  <- shap_raw_test[shap_raw_test$model == mod, ]
-
-    train_imp <- train_sub %>%
-      dplyr::group_by(variable) %>%
-      dplyr::summarize(imp_train = mean(abs(contribution), na.rm = TRUE), .groups = "drop")
-
-    test_imp <- test_sub %>%
-      dplyr::group_by(variable) %>%
-      dplyr::summarize(imp_test = mean(abs(contribution), na.rm = TRUE), .groups = "drop")
-
-    merged <- dplyr::inner_join(train_imp, test_imp, by = "variable")
-
-    if (nrow(merged) < 3) {
-      return(data.frame(model = mod, spearman_train_test = NA_real_, kendall_train_test = NA_real_))
-    }
-
-    spearman_rho <- suppressWarnings(stats::cor(merged$imp_train, merged$imp_test, method = "spearman"))
-    kendall_tau  <- suppressWarnings(stats::cor(merged$imp_train, merged$imp_test, method = "kendall"))
-
-    data.frame(
-      model = mod,
-      spearman_train_test = spearman_rho,
-      kendall_train_test = kendall_tau
-    )
-  })
-}
-
 #' Evaluate Inter-Model Consistency (Jaccard and Spearman)
 #'
 #' Calculates the Jaccard similarity (on the top features) and the Spearman
@@ -506,7 +483,9 @@ evaluateExplainabilityOverfitting <- function(shap_raw_train, shap_raw_test) {
 #' @param shap_raw A data.frame of aggregated SHAP values (ideally from the test set).
 #' @param top_n_jaccard Integer. Number of top features to use for Jaccard calculation.
 #'
-#' @return A data.frame with pairwise model comparisons, or NULL if < 2 models.
+#' @return A data.frame with pairwise model comparisons (including an
+#'   \code{n_models_in_pool} column recording how many models fed the
+#'   comparison), or NULL if < 2 models.
 #' @export
 evaluateInterModelConsistency <- function(shap_raw, top_n_jaccard = 20) {
   models <- unique(shap_raw$model)
@@ -560,6 +539,14 @@ evaluateInterModelConsistency <- function(shap_raw, top_n_jaccard = 20) {
       Spearman = rho
     )
   })
+
+  # Record how many models actually fed this comparison. A model that
+  # dropped out of the pool entirely (e.g. failed tuning in every outer
+  # fold) shrinks this without any other indication in the pairwise table
+  # itself, which makes results non-comparable across runs.
+  if (nrow(results) > 0) {
+    results$n_models_in_pool <- length(models)
+  }
 
   return(results)
 }

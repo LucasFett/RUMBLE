@@ -17,6 +17,10 @@ calculateFeatureFrequency(
 \item{top_n}{Integer. Number of top features per fold.}
 
 \item{n_folds}{Integer. Total number of outer folds.}
+
+\item{min_fold_frequency}{Numeric. Threshold (fraction of model x fold
+evaluations) used to flag a feature as \code{is_stable} in the returned
+table; does not filter any row out (default 0.7).}
 }
 \value{
 Data.frame with democratic global and per-model frequencies.

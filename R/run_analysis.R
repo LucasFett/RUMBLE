@@ -55,6 +55,18 @@
 #'   profiles are generated. Use \code{"all"} (default) to generate for every
 #'   model, \code{"consensus"} to skip model-specific plots, or provide
 #'   specific model names (e.g., \code{c("RF", "XGB")}).
+#' @param models Character vector restricting which of the four base
+#'   learners (\code{"RF"}, \code{"XGB"}, \code{"ENET"}, \code{"KNN"}) are
+#'   trained, tuned, and carried through to the consensus and explainability
+#'   stages. Use \code{"all"} (default) to train the full pool, or a subset
+#'   (e.g., \code{models = c("RF", "XGB")}) to restrict training to only
+#'   those algorithms -- useful when an analysis is scoped to a specific
+#'   subset of models, or when the cost of fitting all four is not
+#'   warranted. Filtering happens once, right after workflow construction
+#'   and before tuning, so every downstream step (metric aggregation,
+#'   \code{metric_cutoffs}, SHAP, consensus, and all diagnostics) operates
+#'   transparently on however many models remain, exactly as it already
+#'   does when a model is dropped by \code{metric_cutoffs}.
 #' @param xgb_trees Integer. Number of trees for XGBoost (default 1000).
 #' @param rf_trees Integer. Number of trees for Random Forest (default 500).
 #' @param min_prevalence Numeric. Minimum prevalence threshold for
@@ -80,12 +92,21 @@
 
 #' @param class_balance_method Character. Method for handling class imbalance during
 #'   model training. Options are \code{"downsample"} (default, reduces majority
-#'   class to match minority class size), \code{"class_weights"} (applies native
-#'   per-class weighting at the engine level -- \code{ranger::class.weights} for
-#'   RF and \code{xgboost::scale_pos_weight} for XGB -- preserving 100 percent of
-#'   the training data; ENET and KNN have no native per-class weighting mechanism
-#'   and are fit unweighted under this mode, see \code{.buildWorkflows()}), or
-#'   \code{"none"} (no balancing, useful for already-balanced data).
+#'   class to match minority class size), \code{"upsample"} (duplicates
+#'   minority-class rows up to majority class size -- keeps all data, no
+#'   synthetic values, the most robust option when the minority class is very
+#'   small), \code{"smote"} (generates synthetic minority-class rows by
+#'   interpolating between nearest neighbors -- keeps all majority-class data,
+#'   but requires at least \code{neighbors + 1}, 6 by default, minority-class
+#'   samples in every resample; can fail under severe imbalance, in which case
+#'   the failure is recorded rather than silent, see \code{tuning_failures} in
+#'   the return value), or \code{"none"} (no balancing, useful for
+#'   already-balanced data). All four options are recipe-level and therefore
+#'   act identically on all four base learners (RF, XGB, ENET, KNN); an
+#'   earlier engine-level \code{"class_weights"} mode was removed after
+#'   empirical testing showed it had no measurable practical effect for RF
+#'   and no native equivalent for ENET/KNN (see \code{.buildWorkflows()} for
+#'   the full empirical detail).
 #' @param apply_stability_filter Logical. Whether to filter features based on
 #'   \code{min_fold_frequency} in the final biomarker table and plots (default \code{FALSE}).
 #'   When \code{FALSE}, all features are retained; when \code{TRUE}, only features
@@ -109,12 +130,25 @@
 #'     \item \code{selected_models}: Character vector of models used for
 #'       interpretability after applying \code{metric_cutoffs}.
 #'     \item \code{da_results}: Data.frame with differential abundance results.
-#'     \item \code{shap_overfitting}: Train vs test SHAP stability metrics.
 #'     \item \code{model_consistency}: Inter-model agreement metrics.
 #'     \item \code{shap_consistency}: Inter-fold SHAP stability metrics.
 #'     \item \code{feature_frequency}: Feature selection frequency across folds.
 #'     \item \code{hyperparameter_stability}: Hyperparameter variance summary.
+#'     \item \code{tuning_failures}: Data.frame logging every model/fold
+#'       combination whose inner-loop tuning failed (columns \code{fold},
+#'       \code{model}, \code{error}), with the real underlying error
+#'       message. Empty (0 rows) if every model tuned successfully in
+#'       every fold. See also the \code{n_folds_used}/\code{n_folds_total}
+#'       columns added to the exported \verb{*_model_metrics.tsv} file,
+#'       which record, per model, how many of the outer folds actually
+#'       produced a usable fit.
 #'   }
+#'
+#'   If every model fails to tune/evaluate in every single outer fold (total
+#'   failure, e.g. \code{class_balance_method = "smote"} with a minority
+#'   class too small for \code{step_smote()} to run at all), \code{RUMBLE()}
+#'   stops with an informative error listing the captured per-fold failures,
+#'   instead of returning a result list.
 #'
 #' @examples
 #'   ps_path <- system.file("extdata",
@@ -169,12 +203,14 @@ RUMBLE <- function(input,
                    min_fold_frequency = 0.7,
                    remove_unclassified = FALSE,
                    unclassified_patterns = "uncultured|unknown|unclassified",
-                   class_balance_method = c("downsample", "class_weights", "none"),
+                   class_balance_method = c("downsample", "upsample", "smote",
+                                            "none"),
                    apply_stability_filter = FALSE,
                    seed = 42L,
                    verbose = TRUE,
                    shap_method = "exact",
                    shap_model = "all",
+                   models = "all",
                    metric_cutoffs = NULL,
                    run_da = TRUE,
                    da_method = c("wilcoxon", "ancombc", "aldex2")) {
@@ -218,6 +254,27 @@ RUMBLE <- function(input,
     shap_model_is_custom <- TRUE
   } else {
     shap_model_is_custom <- FALSE
+  }
+
+  # Validate 'models' parameter early. Unlike shap_model (whose valid custom
+  # values depend on which models end up trained), the pool of algorithms
+  # RUMBLE() knows how to build is fixed (.buildWorkflows() always
+  # constructs all four specs), so this can be validated immediately rather
+  # than deferred.
+  all_available_models <- c("RF", "XGB", "ENET", "KNN")
+  if (identical(models, "all")) {
+    models <- all_available_models
+  } else {
+    if (length(models) == 0L || !is.character(models)) {
+      stop("'models' must be \"all\" or a character vector naming a subset of: ",
+           paste(all_available_models, collapse = ", "), ".")
+    }
+    invalid_models <- setdiff(models, all_available_models)
+    if (length(invalid_models) > 0L) {
+      stop("Invalid 'models' selection: ", paste(invalid_models, collapse = ", "),
+           ". Available models: ", paste(all_available_models, collapse = ", "), ".")
+    }
+    models <- unique(models)
   }
 
   RNGkind("L'Ecuyer-CMRG")
@@ -421,39 +478,9 @@ RUMBLE <- function(input,
     test_data_filtered  <- .apply_clr(test_data_filtered, outcome_var, pseudocount = pseudocount)
     # ---------------------------------------------------------------
 
-    # ---------------------------------------------------------------
-    # CLASS BALANCE: computes native per-class weights IF
-    # class_balance_method == "class_weights". Kept after the prevalence
-    # filter and the CLR, since it only depends on the outcome_var column
-    # in train_data_filtered (already filtered), not on the
-    # CLR-transformed values of the taxa columns. Unlike the previous
-    # approach (case weights via an extra column +
-    # workflows::add_case_weights), here no extra column is attached to
-    # train_data_filtered -- the weights are passed directly to the
-    # engines in .buildWorkflows().
-    # ---------------------------------------------------------------
-    class_weights_rf <- NULL
-    scale_pos_weight_xgb <- NULL
-    if (class_balance_method == "class_weights") {
-      y <- train_data_filtered[[outcome_var]]
-      tab <- table(y)
-
-      # RF (ranger::class.weights): weight inversely proportional to class
-      # frequency, named by the factor levels (equivalent to
-      # class_weight = "balanced").
-      w <- length(y) / (length(tab) * tab)
-      class_weights_rf <- stats::setNames(as.numeric(w), names(tab))
-
-      # XGB (xgboost::scale_pos_weight): negative/positive ratio, per
-      # xgboost's own default definition. The positive class is always
-      # the second level of the outcome factor (see
-      # class_of_interest/RUMBLE()).
-      negative_class <- levels(y)[1]
-      positive_class <- levels(y)[2]
-      scale_pos_weight_xgb <- as.numeric(tab[[negative_class]] / tab[[positive_class]])
-    }
-
-    # Build recipe and workflows
+    # Build recipe and workflows. Class balancing (class_balance_method) is
+    # entirely recipe-level (see .buildRecipe()) -- no per-fold engine-level
+    # weights need to be computed here.
     set.seed(seed)
     recipe <- .buildRecipe(
       train_data_filtered,
@@ -463,17 +490,23 @@ RUMBLE <- function(input,
       correlation_threshold = correlation_threshold
     )
     workflows <- .buildWorkflows(
-      recipe, xgb_trees = xgb_trees, rf_trees = rf_trees, seed = seed,
-      class_balance_method = class_balance_method,
-      class_weights_rf = class_weights_rf,
-      scale_pos_weight_xgb = scale_pos_weight_xgb
+      recipe, xgb_trees = xgb_trees, rf_trees = rf_trees, seed = seed
     )
+
+    # Restrict to the user-requested subset of the model pool (default:
+    # all four). .buildWorkflows() always builds all four specs -- cheap to
+    # construct -- so filtering here, once per fold and before tuning, is
+    # simpler than threading the subset into .buildWorkflows() itself, and
+    # keeps every downstream step (tuning, evaluation, metric_cutoffs,
+    # SHAP, consensus) working over "however many models are present",
+    # exactly as it already does when metric_cutoffs drops a model later.
+    workflows <- workflows[names(workflows) %in% models]
 
     # Tune models (Inner loop)
     tuned <- .tuneModels(
       workflows, train_data_filtered, outcome_var,
       grid_size = grid_size, cv_folds = cv_folds,
-      n_cores = n_cores, seed = seed
+      n_cores = n_cores, seed = seed, fold_id = fold_idx
     )
 
     # Evaluate on the outer fold test set
@@ -486,7 +519,10 @@ RUMBLE <- function(input,
       train_data = train_data_filtered,
       test_data = test_data_filtered,
       tuned = tuned,
-      models = final_models
+      models = final_models,
+      # Structured tuning-failure diagnostics for this fold (empty list if
+      # every model tuned successfully) -- see .tuneModels().
+      tuning_failures = attr(tuned, "tuning_failures")
     )
   })
 
@@ -501,6 +537,64 @@ RUMBLE <- function(input,
         dplyr::mutate(model = model_name, fold = res$fold_id)
     })
   })
+
+  # -------------------------------------------------------------------------
+  # Per-model, per-fold tuning outcome (including complete failures). This
+  # is what lets model_metrics.tsv show n_folds_used/n_folds_total instead
+  # of a model that failed in some (or all) outer folds silently collapsing
+  # into an aggregate that looks the same as a model that succeeded in
+  # every fold -- see .tuneModels()/res$tuning_failures below and the
+  # 14/09 forced-imbalance test that first surfaced this (XGB succeeding in
+  # only 1 of 3 outer folds, indistinguishable from a real 3-fold average).
+  # -------------------------------------------------------------------------
+  model_fold_status <- purrr::map_dfr(fold_results, function(res) {
+    purrr::imap_dfr(res$tuned, function(obj, name) {
+      data.frame(model = name, fold = res$fold_id, tuning_ok = !is.null(obj),
+                stringsAsFactors = FALSE)
+    })
+  })
+
+  # Real per-failure diagnostics (fold, model, underlying error message from
+  # the engine/tune_grid() itself, not just the generic
+  # "No results are available" message tune::select_best() raises).
+  all_tuning_failures <- purrr::map_dfr(fold_results, function(res) {
+    if (length(res$tuning_failures) == 0) return(NULL)
+    purrr::map_dfr(res$tuning_failures, function(f) {
+      data.frame(fold = f$fold_id, model = f$model, error = f$error,
+                stringsAsFactors = FALSE)
+    })
+  })
+
+  # -------------------------------------------------------------------------
+  # Guard: every model failed to tune/evaluate in every single outer fold.
+  # Without this, all_metrics is a genuinely empty tibble (no "model"/
+  # ".metric" columns at all, since nothing was ever bound into it), and the
+  # dplyr::group_by(model, .metric) below fails with an opaque internal
+  # error ("Column `model` is not found") that gives no hint this was a
+  # total tuning/evaluation failure rather than a code bug. This branch is
+  # additive only: it changes nothing for any run in which at least one
+  # model produced metrics in at least one fold (the case for every result
+  # used in the manuscript so far), and only replaces a confusing crash
+  # with an informative one for the previously-uncovered total-failure
+  # case. Surfaced by the 15/09 commit3 severe-imbalance test (SMOTE with
+  # too few minority-class samples for step_smote() to run, for any model,
+  # in any fold).
+  # -------------------------------------------------------------------------
+  if (nrow(all_metrics) == 0) {
+    failure_detail <- if (nrow(all_tuning_failures) > 0) {
+      paste(utils::capture.output(print(all_tuning_failures)), collapse = "\n")
+    } else {
+      "(nenhum detalhe de falha foi capturado; verifique os warnings/mensagens acima)"
+    }
+    stop(
+      "RUMBLE(): nenhum modelo produziu metricas validas em nenhum outer fold ",
+      "(falha total de tuning/avaliacao). Isso costuma indicar que o ",
+      "class_balance_method escolhido (ex.: \"smote\") nao e' viavel para o ",
+      "tamanho/desbalanceamento da amostra fornecida (classe minoritaria ",
+      "pequena demais). Falhas capturadas por fold/modelo:\n", failure_detail,
+      call. = FALSE
+    )
+  }
 
   # Calculate mean and SD of metrics across outer test folds
   metrics_summary <- all_metrics %>%
@@ -588,8 +682,9 @@ RUMBLE <- function(input,
   compute_test  <- TRUE
 
   # Consolidation below therefore always builds the union of both sets --
-  # the pipeline compares train vs. test SHAP signatures to build the
-  # overfitting report.
+  # the train-set signature is kept for audit/debugging and for the
+  # magnitude/rank stability diagnostics, while the test-set signature is
+  # the primary consensus source.
 
   msg("[5/5] Computing feature importance (SHAP)...")
 
@@ -677,7 +772,6 @@ RUMBLE <- function(input,
   # SAFETY GATE
   if (nrow(primary_shap) == 0 || !"model" %in% colnames(primary_shap)) {
     msg("  [WARNING] SHAP signatures are empty. Models may have learned nothing.")
-    shap_overfitting <- data.frame(model = character(0), spearman_train_test = numeric(0), kendall_train_test = numeric(0))
     model_consistency <- NULL
     selected_shap_models <- character(0)
     feature_frequency <- data.frame()
@@ -692,14 +786,6 @@ RUMBLE <- function(input,
       global_importance_train = list(spearman = data.frame())
     )
   } else {
-
-    # Overfitting evaluation (only if both train and test are available)
-    if (compute_train && compute_test && nrow(all_shap_raw_train) > 0 && nrow(all_shap_raw_test) > 0) {
-      msg("Evaluating SHAP Overfitting (Train vs Test signatures)...")
-      shap_overfitting <- evaluateExplainabilityOverfitting(all_shap_raw_train, all_shap_raw_test)
-    } else {
-      shap_overfitting <- data.frame(model = character(0), spearman_train_test = numeric(0), kendall_train_test = numeric(0))
-    }
 
     # =========================================================================
     # A. MODEL-SPECIFIC SUMMARY (Based on primary SHAP source)
@@ -1098,6 +1184,36 @@ RUMBLE <- function(input,
 
   metrics_summary_table <- summariseMetrics(final_models_consolidated)
 
+  # -------------------------------------------------------------------------
+  # Attach fold-reliability columns to the exported metrics table, and make
+  # a model that failed to tune in EVERY outer fold show up as an explicit
+  # row (NA metrics) instead of not appearing at all. This is done here,
+  # after final_models_consolidated/metrics_summary/global_weights have
+  # already been computed from the original (narrower) tables above, so
+  # this enrichment cannot perturb any of that upstream logic (in
+  # particular the mcc-based consensus weighting, which would break if fed
+  # an unexpected NA).
+  # -------------------------------------------------------------------------
+  fold_counts <- model_fold_status %>%
+    dplyr::group_by(model) %>%
+    dplyr::summarize(
+      n_folds_used  = sum(tuning_ok),
+      n_folds_total = dplyr::n(),
+      .groups = "drop"
+    )
+
+  missing_models <- setdiff(fold_counts$model, metrics_summary_table$model)
+  if (length(missing_models) > 0) {
+    na_rows <- tibble::tibble(model = missing_models)
+    for (col in setdiff(colnames(metrics_summary_table), "model")) {
+      na_rows[[col]] <- NA_real_
+    }
+    metrics_summary_table <- dplyr::bind_rows(metrics_summary_table, na_rows)
+  }
+
+  metrics_summary_table <- metrics_summary_table %>%
+    dplyr::left_join(fold_counts, by = "model")
+
   ## ==================================================================
   ## Export Files
   ## ==================================================================
@@ -1186,6 +1302,11 @@ RUMBLE <- function(input,
     readr::write_tsv(best_hyperparameters, paste0(prefix, "_best_hyperparameters.tsv"))
     readr::write_tsv(cv_metrics_summary, paste0(prefix, "_cv_metrics.tsv"))
     readr::write_tsv(all_metrics, paste0(prefix, "_model_metrics_per_fold.tsv"))
+    if (nrow(all_tuning_failures) > 0) {
+      msg("  [WARNING] ", nrow(all_tuning_failures), " model/fold tuning failure(s) recorded -- see ",
+          basename(paste0(prefix, "_tuning_failures.tsv")))
+      readr::write_tsv(all_tuning_failures, paste0(prefix, "_tuning_failures.tsv"))
+    }
 
     # Unified Tabular Export: SHAP vs. Permutation
     if (nrow(primary_global_importance) > 0 && nrow(importance$permutation_top) > 0) {
@@ -1239,9 +1360,6 @@ RUMBLE <- function(input,
     # ------------------------------------------------------------
 
     # 5. Consistency & Stability Metrics
-    if (nrow(shap_overfitting) > 0) {
-      readr::write_tsv(shap_overfitting, paste0(prefix, "_shap_overfitting_train_vs_test.tsv"))
-    }
     if (nrow(shap_consistency) > 0) {
       readr::write_tsv(shap_consistency, paste0(prefix, "_shap_stability_across_folds.tsv"))
     }
@@ -1321,7 +1439,18 @@ RUMBLE <- function(input,
 
       if (!is.null(core_consensus_res) && nrow(core_consensus_res$core_consensus) > 0) {
         msg("Exporting Core Consensus Biomarkers (Intersect across ", core_consensus_res$n_models, " models)...")
-        readr::write_tsv(core_consensus_res$core_consensus, paste0(prefix, "_core_consensus_biomarkers.tsv"))
+        # Persist the pool size alongside the consensus itself: a smaller
+        # pool (e.g. one model dropped out of all folds) makes the
+        # intersection easier to hit, so a bigger consensus is not
+        # comparable across runs without knowing how many models fed it.
+        core_consensus_export <- core_consensus_res$core_consensus
+        core_consensus_export$n_models_in_pool <- core_consensus_res$n_models
+        core_consensus_export$models_included <- if (is.null(core_consensus_res$models_included)) {
+          NA_character_
+        } else {
+          core_consensus_res$models_included
+        }
+        readr::write_tsv(core_consensus_export, paste0(prefix, "_core_consensus_biomarkers.tsv"))
       } else {
         msg("No core consensus features found across all models in the top ", top_n, ".")
       }
@@ -1359,14 +1488,14 @@ RUMBLE <- function(input,
     hyperparameters     = best_hyperparameters,
     plots               = plots,
     selected_models     = selected_shap_models,
-    shap_overfitting    = shap_overfitting,
     model_consistency   = model_consistency,
     da_results          = da_results,
     integrated_table    = integrated_table_consensus,
     shap_consistency    = shap_consistency,
     feature_frequency   = feature_frequency,
     hyperparameter_stability = hyperparameter_stability,
-    metrics_per_fold    = all_metrics
+    metrics_per_fold    = all_metrics,
+    tuning_failures     = all_tuning_failures
   )
 }
 

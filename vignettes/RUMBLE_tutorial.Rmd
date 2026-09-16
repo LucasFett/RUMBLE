@@ -167,7 +167,7 @@ The exported table includes:
 - **SHAP_Score:** Mean absolute SHAP value.
 - **Direction_Class:** Predicted class associated with the feature.
 - **Prevalence_*:** Taxon prevalence within each study group.
-- **logFC**, **p_val**, and **adj_p_val:** Differential abundance statistics.
+- **DA_logFC**, **DA_p_val**, and **DA_adj_p_val:** Differential abundance statistics.
 
 In addition, RUMBLE exports tabular reports containing the Generalization Gap, Rank Stability analysis, and Differential Abundance results to the specified `output_dir`.
 
