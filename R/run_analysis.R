@@ -50,7 +50,10 @@
 #' @param shap_reps Integer. Number of repetitions for SHAP and
 #'   permutation importance calculations (default 25).
 #' @param shap_method Character. Method for SHAP calculation. Options are
-#'   \code{"exact"} (default) or \code{"fast"}.
+#'   \code{"dalex"} (default; DALEX sampling-based approximation of the
+#'   Shapley values, averaging over \code{shap_reps} random feature orderings
+#'   per observation) or \code{"fast"} (optional \pkg{fastshap}).
+#'   \code{"exact"} is kept as a backward-compatible alias of \code{"dalex"}.
 #' @param shap_model Character vector controlling which model-specific SHAP
 #'   profiles are generated. Use \code{"all"} (default) to generate for every
 #'   model, \code{"consensus"} to skip model-specific plots, or provide
@@ -208,7 +211,7 @@ RUMBLE <- function(input,
                    apply_stability_filter = FALSE,
                    seed = 42L,
                    verbose = TRUE,
-                   shap_method = "exact",
+                   shap_method = "dalex",
                    shap_model = "all",
                    models = "all",
                    metric_cutoffs = NULL,
@@ -233,6 +236,14 @@ RUMBLE <- function(input,
 
   # Validate class_balance_method parameter
   class_balance_method <- match.arg(class_balance_method)
+
+  # Validate shap_method ("exact" is a legacy alias of "dalex")
+  shap_method <- match.arg(shap_method, c("dalex", "exact", "fast"))
+  # "exact" is the pre-rename name of the DALEX option. It never enumerated
+  # all feature coalitions (it averages over `repetitions` random feature
+  # orderings), so it is kept only as a silent alias of "dalex" and results
+  # are identical.
+  if (identical(shap_method, "exact")) shap_method <- "dalex"
 
   # Early validation: Check if input is relative abundance when DA requires counts
 

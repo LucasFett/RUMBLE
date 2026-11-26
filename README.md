@@ -30,7 +30,7 @@ In its current form, the package also includes a reviewer-oriented feature that 
 
 The main pipeline is executed through `RUMBLE()`. At a high level, the function prepares the data, splits the dataset into training and test partitions, tunes and fits multiple models, evaluates out-of-sample performance, and then computes interpretability outputs using SHAP and permutation-based importance.
 
-The four algorithms currently integrated are **Random Forest (`RF`)**, **XGBoost (`XGB`)**, **Elastic Net (`ENET`)**, and **K-Nearest Neighbors (`KNN`)**. The modeling layer relies on the **tidymodels** ecosystem [1], whereas interpretability is primarily built on **DALEX** [2]. An approximate SHAP route using **fastshap** is also supported when faster exploratory runs are desired [3].
+The four algorithms currently integrated are **Random Forest (`RF`)**, **XGBoost (`XGB`)**, **Elastic Net (`ENET`)**, and **K-Nearest Neighbors (`KNN`)**. The modeling layer relies on the **tidymodels** ecosystem [1], whereas interpretability is primarily built on **DALEX** [2]. An approximate SHAP route using **fastshap** is also supported when faster exploratory runs are desired [3]; because **fastshap** is not currently on CRAN, it is an optional, user-installed dependency (not listed in `Suggests`).
 
 The broader purpose of the package is to provide a unified interface for a workflow that is often implemented by researchers through fragmented, manually maintained scripts. RUMBLE organizes this process into a standardized return object containing metrics, importance tables, plots, and the intermediate data objects needed for analytical auditing.
 
@@ -129,7 +129,7 @@ The table below summarizes the most relevant arguments for practical use and rev
 | `apply_stability_filter` | Filters unstable features from final interpretations based on `min_fold_frequency` | `FALSE` |
 | `grid_size` | Controls tuning intensity | `30` |
 | `shap_reps` | Number of repetitions for SHAP and permutation importance | `25` |
-| `shap_method` | SHAP strategy (`"exact"` or `"fast"`) | `"exact"` |
+| `shap_method` | SHAP strategy (`"dalex"`: DALEX sampling-based approximation; `"fast"`: optional **fastshap**; `"exact"` is a legacy alias of `"dalex"`) | `"dalex"` |
 | `metric_cutoffs` | Minimum quality filter for selecting interpretable models | `NULL` |
 | `shap_model` | Controls which model-specific SHAP profiles are generated | `"all"` |
 | `output_dir` | Directory used for automatic export of plots and tables | `NULL` |
@@ -291,7 +291,7 @@ A fast technical review can be carried out in only a few steps. First, run the m
 
 ## Practical guidance
 
-For exploratory analyses, it is reasonable to reduce `grid_size` and `shap_reps` in order to speed up iteration. For manuscript-oriented analyses, external review, or stronger reproducibility requirements, the recommended approach is to return to the defaults or use even more conservative settings, while keeping `shap_method = "exact"` whenever computationally feasible.
+For exploratory analyses, it is reasonable to reduce `grid_size` and `shap_reps` in order to speed up iteration. For manuscript-oriented analyses, external review, or stronger reproducibility requirements, the recommended approach is to return to the defaults or use even more conservative settings, while keeping `shap_method = "dalex"` (formerly `"exact"`) whenever computationally feasible.
 
 It is also advisable not to interpret the consensus output as sufficient biological truth by itself. The model-specific layer was added precisely so that users can distinguish between **signals that are consistent across algorithms** and **signals that are strongly induced by a single modeling strategy**.
 

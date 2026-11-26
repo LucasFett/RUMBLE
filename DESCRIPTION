@@ -1,7 +1,7 @@
 Package: RUMBLE
 Type: Package
 Title: Reproducible Understanding of Microbiome Biomarkers with Leakage-free Explainability
-Version: 3.3.0
+Version: 3.4.0
 Authors@R: 
     person("Lucas", "Fett", email = "lucas.fett2021@gmail.com",
            role = c("aut", "cre"),
@@ -74,7 +74,6 @@ Suggests:
     ALDEx2,
     ANCOMBC,
     BiocStyle,
-    fastshap,
     ggrepel,
     glmnet,
     kknn,

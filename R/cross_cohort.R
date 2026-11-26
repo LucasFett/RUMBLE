@@ -220,7 +220,8 @@ NULL
 #'   once per outer fold of the source cohort, so it is opt-in rather than
 #'   the default. See \code{shap_method}/\code{shap_reps}/\code{n_cores}
 #'   below to control that cost.
-#' @param shap_method Character, \code{"exact"} (default) or \code{"fast"}.
+#' @param shap_method Character, \code{"dalex"} (default), \code{"fast"}, or
+#'   \code{"exact"} (backward-compatible alias of \code{"dalex"}).
 #'   Only used when \code{compute_shap = TRUE}; forwarded as-is to
 #'   \code{\link{computeFeatureImportance}}.
 #' @param shap_reps Integer. Number of SHAP repetitions per observation
@@ -287,7 +288,7 @@ RUMBLE_crossCohort <- function(fold_results,
                                models = NULL,
                                w_min = 0.01,
                                compute_shap = FALSE,
-                               shap_method = "exact",
+                               shap_method = "dalex",
                                shap_reps = 25L,
                                top_n = 20L,
                                n_cores = 1L,
@@ -297,7 +298,12 @@ RUMBLE_crossCohort <- function(fold_results,
     if (verbose) message(...)
   }
 
-  shap_method <- match.arg(shap_method, c("exact", "fast"))
+  shap_method <- match.arg(shap_method, c("dalex", "exact", "fast"))
+  # "exact" is the pre-rename name of the DALEX option. It never enumerated
+  # all feature coalitions (it averages over `repetitions` random feature
+  # orderings), so it is kept only as a silent alias of "dalex" and results
+  # are identical.
+  if (identical(shap_method, "exact")) shap_method <- "dalex"
 
   ## ==================================================================
   ## 1. Load / validate fold_results

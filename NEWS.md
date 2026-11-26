@@ -1,3 +1,10 @@
+## RUMBLE 3.4.0
+
+### Changes after the second round of manuscript review
+* **`shap_method = "exact"` renamed to `"dalex"`:** The DALEX route (`predict_parts(type = "shap")`) averages attributions over `shap_reps` random feature orderings per observation; it is a sampling-based approximation of the Shapley values, not an exact enumeration of feature coalitions, so the old name was misleading. `"dalex"` is now the default in `RUMBLE()`, `RUMBLE_crossCohort()` and `computeFeatureImportance()`. `"exact"` is still accepted as a silent alias, with identical results, so existing scripts keep working.
+* **`fastshap` is no longer declared in `Suggests`:** the package was archived from CRAN (May 2026), and a `Suggests` entry on an archived package blocks submission. `shap_method = "fast"` still works when `fastshap` is installed (for example from the GitHub repository); otherwise it stops with an informative message.
+* **Wilcoxon differential abundance:** the result gains an `AUC` column (probability that a sample of the second class has higher relative abundance than one of the first class, ties counted one half, i.e. the effect size of the rank-sum test). Taxa with zero variance are no longer assigned `p = 1` and fed into the Benjamini-Hochberg correction; they are not tested and are omitted, so the correction uses only the tested taxa.
+
 ## RUMBLE 3.3.0
 
 ### New Features

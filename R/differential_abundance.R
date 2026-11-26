@@ -305,7 +305,11 @@ runDifferentialAbundance <- function(counts,
 #'   \code{metadata}.
 #' @param verbose Logical. If \code{TRUE} (default), prints progress messages.
 #' @return A data.frame with standardized columns \code{Taxon}, \code{logFC},
-#'   \code{p_val}, \code{adj_p_val} (see \code{\link{runDifferentialAbundance}}).
+#'   \code{p_val}, \code{adj_p_val} (see \code{\link{runDifferentialAbundance}})
+#'   plus \code{AUC}, the probability that a sample of the second factor level
+#'   has higher relative abundance than a sample of the first level (ties
+#'   count one half), which is the effect size of the rank-sum test. Taxa with
+#'   zero variance are not tested and are omitted.
 #' @keywords internal
 .run_wilcoxon <- function(counts, metadata, target_var, verbose = TRUE) {
 
@@ -325,22 +329,40 @@ runDifferentialAbundance <- function(counts,
   rel_abund <- sweep(counts, 1, depths, "/")
   pseudo <- 1e-6 # small pseudocount for logFC
 
-  res_list <- lapply(colnames(rel_abund), function(tax) {
+  grp <- factor(metadata[[target_var]], levels = c(neg_class, pos_class))
+  n_neg <- sum(grp == neg_class, na.rm = TRUE)
+  n_pos <- sum(grp == pos_class, na.rm = TRUE)
+
+  # Taxa with zero variance cannot be tested (the rank-sum statistic is
+  # degenerate). They are dropped before the multiple-testing correction
+  # instead of being given p = 1, which would inflate the number of tests
+  # used by Benjamini-Hochberg.
+  is_constant <- vapply(colnames(rel_abund),
+                        function(tax) length(unique(rel_abund[, tax])) < 2,
+                        logical(1))
+  if (any(is_constant)) {
+    msg("  - Skipping ", sum(is_constant),
+        " taxon/taxa with zero variance (not tested, excluded from FDR correction).")
+  }
+  tested <- colnames(rel_abund)[!is_constant]
+
+  res_list <- lapply(tested, function(tax) {
     x <- rel_abund[, tax]
 
-    # Skip if variance is 0
-    if (length(unique(x)) < 2) {
-      p_val <- 1.0
-    } else {
-      wt <- suppressWarnings(stats::wilcox.test(x ~ metadata[[target_var]]))
-      p_val <- wt$p.value
-    }
+    wt <- suppressWarnings(stats::wilcox.test(x ~ grp))
+    p_val <- wt$p.value
+    # AUC = P(abundance in the positive class > in the negative class), ties
+    # counted one half. For wilcox.test(x ~ grp) W is the statistic of the
+    # first level (negative class), so the AUC of the positive class is
+    # 1 - W / (n_neg * n_pos).
+    auc <- 1 - unname(wt$statistic) / (n_neg * n_pos)
 
-    mean_neg <- mean(x[metadata[[target_var]] == neg_class])
-    mean_pos <- mean(x[metadata[[target_var]] == pos_class])
+    mean_neg <- mean(x[grp == neg_class], na.rm = TRUE)
+    mean_pos <- mean(x[grp == pos_class], na.rm = TRUE)
     logfc <- log2((mean_pos + pseudo) / (mean_neg + pseudo))
 
-    data.frame(Taxon = tax, logFC = logfc, p_val = p_val, stringsAsFactors = FALSE)
+    data.frame(Taxon = tax, logFC = logfc, p_val = p_val, AUC = auc,
+               stringsAsFactors = FALSE)
   })
 
   result <- do.call(rbind, res_list)

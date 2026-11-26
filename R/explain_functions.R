@@ -91,8 +91,13 @@ createExplainers <- function(final_models, data, target_var,
 #' @param repetitions Number of repetitions (B) for importance calculation
 #'   (default 10).
 #' @param n_cores Number of cores for parallel processing (default 1).
-#' @param shap_method Character. Method for SHAP calculation: \code{"exact"}
-#'   or \code{"fast"}.
+#' @param shap_method Character. Method for SHAP calculation: \code{"dalex"}
+#'   (default; DALEX \code{predict_parts(type = "shap")}, a sampling-based
+#'   approximation of the Shapley values that averages over \code{repetitions}
+#'   random feature orderings per observation), or \code{"fast"}
+#'   (Monte Carlo approximation via the optional \pkg{fastshap} package).
+#'   \code{"exact"} is accepted as a backward-compatible alias of
+#'   \code{"dalex"}; despite the old name it is not an exact enumeration.
 #' @param compute_permutation Logical. Whether to also compute permutation
 #'   importance (default \code{TRUE}, matching prior behavior). Callers that
 #'   only need SHAP values -- for example \code{\link{RUMBLE_crossCohort}}'s
@@ -129,7 +134,7 @@ computeFeatureImportance <- function(explainers,
                                      top_n = 20L,
                                      repetitions = 10L,
                                      n_cores = 1L,
-                                     shap_method = "exact",
+                                     shap_method = "dalex",
                                      compute_permutation = TRUE,
                                      verbose = TRUE) {
 
@@ -138,7 +143,12 @@ computeFeatureImportance <- function(explainers,
   }
 
   ## Validate shap_method
-  shap_method <- match.arg(shap_method, c("exact", "fast"))
+  shap_method <- match.arg(shap_method, c("dalex", "exact", "fast"))
+  # "exact" is the pre-rename name of the DALEX option. It never enumerated
+  # all feature coalitions (it averages over `repetitions` random feature
+  # orderings), so it is kept only as a silent alias of "dalex" and results
+  # are identical.
+  if (identical(shap_method, "exact")) shap_method <- "dalex"
 
   msg("------------------------------------------------------")
   msg("Feature importance analysis (RUMBLE)")
@@ -265,8 +275,8 @@ computeFeatureImportance <- function(explainers,
 
 
   # --- 2. SHAP VALUES ---
-  if (shap_method == "exact") {
-    msg("Computing SHAP values for all observations (EXACT method)...")
+  if (shap_method == "dalex") {
+    msg("Computing SHAP values for all observations (DALEX sampling-based approximation)...")
 
     compute_shap_for_model <- function(exp, mapper) {
       msg(paste0("  -> Extracting SHAP for model: ", exp$label))
@@ -326,7 +336,7 @@ computeFeatureImportance <- function(explainers,
         stats::predict(object, newdata, type = "prob")[[paste0(".pred_", class_of_interest)]]
       }
 
-      shap_vals <- fastshap::explain(
+      shap_vals <- getExportedValue("fastshap", "explain")(
         object = fitted_model,
         X = exp$data,         # The background (training set saved by DALEX)
         newdata = X_pred,     # The current sample being explained (test or train)
