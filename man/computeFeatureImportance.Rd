@@ -60,7 +60,7 @@ Empty data.frame when \code{compute_permutation = FALSE}.
 }
 \description{
 Calculates SHAP values and permutation importance using parallel processing.
-Supports both exact SHAP (via DALEX) and fast approximation (via fastshap).
+Supports sampling-based SHAP via DALEX (shap_method = "dalex") and fast approximation (via fastshap).
 }
 \details{
 \strong{Methodological Note:} SHAP values are returned as raw (unscaled)

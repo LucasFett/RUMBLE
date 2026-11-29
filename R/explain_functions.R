@@ -76,7 +76,7 @@ createExplainers <- function(final_models, data, target_var,
 #' Compute Feature Importance via SHAP and Permutation
 #'
 #' Calculates SHAP values and permutation importance using parallel processing.
-#' Supports both exact SHAP (via DALEX) and fast approximation (via fastshap).
+#' Supports sampling-based SHAP via DALEX (shap_method = "dalex") and fast approximation (via fastshap).
 #'
 #' \strong{Methodological Note:} SHAP values are returned as raw (unscaled)
 #' contributions. No per-fold normalization is applied to avoid distorting the
