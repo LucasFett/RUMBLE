@@ -15,8 +15,8 @@
 # ATENCAO: a API do SIAMCAT pode variar entre versoes; este script foi escrito
 # pela documentacao (vinheta 'holdout testing') e esta SEM TESTE. Rode o SMOKE.
 # ==============================================================================
-SMOKE   <- FALSE
-REPEATS <- 5L
+SMOKE   <- as.logical(Sys.getenv("RUMBLE_SMOKE", "FALSE"))
+REPEATS <- as.integer(Sys.getenv("RUMBLE_REPEATS", "5"))
 COHORTS <- c("Zeller", "Wirbel")
 SC_METHODS <- c(lasso = "lasso", RF = "randomForest")
 MODES   <- c("within", "global", "global_supervised")

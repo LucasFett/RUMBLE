@@ -16,8 +16,8 @@
 # Saidas: resultados_fase_C/06_profundidade/{profundidade_por_classe,
 #   auc_so_profundidade, metricas_rarefeito_vs_original}.tsv
 # ==============================================================================
-SMOKE   <- FALSE
-REPEATS <- 5L
+SMOKE   <- as.logical(Sys.getenv("RUMBLE_SMOKE", "FALSE"))
+REPEATS <- as.integer(Sys.getenv("RUMBLE_REPEATS", "5"))
 COHORTS <- c("Wirbel", "Zeller")
 DEPTH_Q <- 0.10
 MODELS_DEP <- c("RF", "ENET")

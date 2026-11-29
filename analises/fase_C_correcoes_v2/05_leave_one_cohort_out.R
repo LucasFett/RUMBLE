@@ -12,7 +12,7 @@
 # (ex.: ThomasAM_2019_a/b e outros) -- a lista acima permite excluir.
 # Saidas: resultados_fase_C/05_loco/{estudos_incluidos,loco_metricas}.tsv
 # ==============================================================================
-SMOKE <- FALSE
+SMOKE   <- as.logical(Sys.getenv("RUMBLE_SMOKE", "FALSE"))
 MIN_PER_CLASS <- 20L
 STUDIES <- NULL            # ex.: c("ZellerG_2014","WirbelJ_2018", ...) para fixar a lista
 MODELS_LOCO <- c("RF", "XGB", "ENET", "KNN")

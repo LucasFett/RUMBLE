@@ -20,8 +20,8 @@
 #   3) REPEATS <- 10 (ou o que o tempo permitir; minimo recomendado 5)
 # Working directory = pasta fase_C_correcoes_v2/.
 # ==============================================================================
-SMOKE   <- FALSE
-REPEATS <- 10L
+SMOKE   <- as.logical(Sys.getenv("RUMBLE_SMOKE", "FALSE"))
+REPEATS <- as.integer(Sys.getenv("RUMBLE_REPEATS", "10"))
 COHORTS <- c("Zeller", "Wirbel")
 
 source("00_helpers.R")

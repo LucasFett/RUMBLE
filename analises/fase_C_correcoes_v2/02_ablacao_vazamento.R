@@ -19,8 +19,8 @@
 #   metricas_por_dobra.tsv, resumo_ablacao.tsv (media, DP, IC 95% entre repeticoes)
 # COMO RODAR: SMOKE -> REPEATS=1 (tempo) -> REPEATS=5 (ou 10).
 # ==============================================================================
-SMOKE   <- FALSE
-REPEATS <- 5L
+SMOKE   <- as.logical(Sys.getenv("RUMBLE_SMOKE", "FALSE"))
+REPEATS <- as.integer(Sys.getenv("RUMBLE_REPEATS", "5"))
 COHORTS <- c("Zeller", "Wirbel")
 MODELS_ABL <- c("RF", "ENET")
 MODES   <- c("within", "global", "global_supervised")

@@ -12,7 +12,7 @@
 # Custo: cada RUMBLE() completo = minutos a horas (SHAP). Por isso o grid
 # padrao e' pequeno (N=120, 2 fold-changes, 2 modelos, N_SIM=5 + nulo).
 # ==============================================================================
-SMOKE <- FALSE
+SMOKE   <- as.logical(Sys.getenv("RUMBLE_SMOKE", "FALSE"))
 N_SIM <- 5L                         # replicas por cenario
 SCENARIOS <- data.frame(
   scenario = c("sinal_forte", "sinal_fraco", "nulo"),
