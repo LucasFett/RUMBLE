@@ -20,7 +20,11 @@
 }
 \value{
 A data.frame with standardized columns \code{Taxon}, \code{logFC},
-\code{p_val}, \code{adj_p_val} (see \code{\link{runDifferentialAbundance}}).
+\code{p_val}, \code{adj_p_val} (see \code{\link{runDifferentialAbundance}})
+plus \code{AUC}, the probability that a sample of the second factor level
+has higher relative abundance than a sample of the first level (ties
+count one half), which is the effect size of the rank-sum test. Taxa with
+zero variance are not tested and are omitted.
 }
 \description{
 Internal: Run Wilcoxon Analysis

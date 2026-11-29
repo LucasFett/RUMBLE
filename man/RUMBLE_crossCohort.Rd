@@ -17,7 +17,7 @@ RUMBLE_crossCohort(
   models = NULL,
   w_min = 0.01,
   compute_shap = FALSE,
-  shap_method = "exact",
+  shap_method = "dalex",
   shap_reps = 25L,
   top_n = 20L,
   n_cores = 1L,
@@ -86,7 +86,8 @@ once per outer fold of the source cohort, so it is opt-in rather than
 the default. See \code{shap_method}/\code{shap_reps}/\code{n_cores}
 below to control that cost.}
 
-\item{shap_method}{Character, \code{"exact"} (default) or \code{"fast"}.
+\item{shap_method}{Character, \code{"dalex"} (default), \code{"fast"}, or
+\code{"exact"} (backward-compatible alias of \code{"dalex"}).
 Only used when \code{compute_shap = TRUE}; forwarded as-is to
 \code{\link{computeFeatureImportance}}.}
 

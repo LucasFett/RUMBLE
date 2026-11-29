@@ -31,7 +31,7 @@ RUMBLE(
   apply_stability_filter = FALSE,
   seed = 42L,
   verbose = TRUE,
-  shap_method = "exact",
+  shap_method = "dalex",
   shap_model = "all",
   models = "all",
   metric_cutoffs = NULL,
@@ -148,7 +148,10 @@ appearing in at least \code{min_fold_frequency} fraction of folds are included.}
 \item{verbose}{Logical. Whether to print progress messages (default TRUE).}
 
 \item{shap_method}{Character. Method for SHAP calculation. Options are
-\code{"exact"} (default) or \code{"fast"}.}
+\code{"dalex"} (default; DALEX sampling-based approximation of the
+Shapley values, averaging over \code{shap_reps} random feature orderings
+per observation) or \code{"fast"} (optional \pkg{fastshap}).
+\code{"exact"} is kept as a backward-compatible alias of \code{"dalex"}.}
 
 \item{shap_model}{Character vector controlling which model-specific SHAP
 profiles are generated. Use \code{"all"} (default) to generate for every
@@ -201,6 +204,12 @@ columns added to the exported \verb{*_model_metrics.tsv} file,
 which record, per model, how many of the outer folds actually
 produced a usable fit.
 }
+
+If every model fails to tune/evaluate in every single outer fold (total
+failure, e.g. \code{class_balance_method = "smote"} with a minority
+class too small for \code{step_smote()} to run at all), \code{RUMBLE()}
+stops with an informative error listing the captured per-fold failures,
+instead of returning a result list.
 }
 \description{
 Executes the complete RUMBLE analysis pipeline with publication-quality

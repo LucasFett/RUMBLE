@@ -12,7 +12,7 @@ computeFeatureImportance(
   top_n = 20L,
   repetitions = 10L,
   n_cores = 1L,
-  shap_method = "exact",
+  shap_method = "dalex",
   compute_permutation = TRUE,
   verbose = TRUE
 )
@@ -33,8 +33,13 @@ computeFeatureImportance(
 
 \item{n_cores}{Number of cores for parallel processing (default 1).}
 
-\item{shap_method}{Character. Method for SHAP calculation: \code{"exact"}
-or \code{"fast"}.}
+\item{shap_method}{Character. Method for SHAP calculation: \code{"dalex"}
+(default; DALEX \code{predict_parts(type = "shap")}, a sampling-based
+approximation of the Shapley values that averages over \code{repetitions}
+random feature orderings per observation), or \code{"fast"}
+(Monte Carlo approximation via the optional \pkg{fastshap} package).
+\code{"exact"} is accepted as a backward-compatible alias of
+\code{"dalex"}; despite the old name it is not an exact enumeration.}
 
 \item{compute_permutation}{Logical. Whether to also compute permutation
 importance (default \code{TRUE}, matching prior behavior). Callers that
