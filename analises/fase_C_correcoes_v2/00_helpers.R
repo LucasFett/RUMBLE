@@ -283,8 +283,9 @@ bootstrap_auc_ci <- function(preds_df, B = 2000L, seed = 1L) {
     est <- auc_rank(agg$prob, agg$truth)
     bs <- replicate(B, { i <- sample.int(n, n, replace = TRUE); auc_rank(agg$prob[i], agg$truth[i]) })
     out[[m]] <- data.frame(model = m, auc_oof_mean_prob = est,
-                           ci_lo = stats::quantile(bs, 0.025, na.rm = TRUE),
-                           ci_hi = stats::quantile(bs, 0.975, na.rm = TRUE), n = n)
+                           ci_lo = unname(stats::quantile(bs, 0.025, na.rm = TRUE)),
+                           ci_hi = unname(stats::quantile(bs, 0.975, na.rm = TRUE)),
+                           n = n, row.names = NULL)
   }
   dplyr::bind_rows(out)
 }

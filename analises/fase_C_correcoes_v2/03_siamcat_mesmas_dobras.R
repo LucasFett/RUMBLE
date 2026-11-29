@@ -32,24 +32,39 @@ if (SMOKE) REPEATS <- 1L
 F_MET <- file.path(OUT_DIR, "metricas_por_dobra.tsv")
 
 siamcat_fold <- function(rel, y, taxa, tr, te, method, seed, n_inner = 5L) {
-  pos <- levels(y)[2]; neg <- levels(y)[1]
+  # Segue a vinheta oficial "SIAMCAT holdout" (bioconductor.org). Correcoes da
+  # primeira versao deste arquivo, que falhou no SMOKE de 29/11:
+  #   - o construtor e' siamcat(), nao create.siamcat();
+  #   - make.predictions() devolve o objeto do HOLDOUT, nao o de treino;
+  #   - normalizacao congelada: o holdout e' normalizado com norm_params() do
+  #     treino e feature.type = "original", e make.predictions() recebe
+  #     normalize.holdout = FALSE.
+  pos <- levels(y)[2]
   mk <- function(idx) {
-    feat <- t(as.matrix(rel[idx, taxa, drop = FALSE]))
-    lab <- create.label(label = setNames(as.character(y[idx]), rownames(rel)[idx]),
-                        case = pos, control = neg)
-    create.siamcat(feat = feat, label = lab, verbose = 0)
+    feat <- t(as.matrix(rel[idx, taxa, drop = FALSE]))          # taxons x amostras
+    meta <- data.frame(Group = as.character(y[idx]),
+                       row.names = rownames(rel)[idx])
+    siamcat(feat = feat, meta = meta, label = "Group", case = pos, verbose = 0)
   }
-  sc_tr <- mk(tr); sc_te <- mk(te)
+  sc_tr <- mk(tr)
+  sc_te <- mk(te)
+
   sc_tr <- normalize.features(sc_tr, norm.method = "log.std",
-                              norm.param = list(log.n0 = 1e-06, sd.min.q = 0.1, norm.margin = 1),
-                              feature.type = "original", verbose = 0)
+                              norm.param = list(log.n0 = 1e-06, sd.min.q = 0.1),
+                              verbose = 0)
   set.seed(seed)
   sc_tr <- create.data.split(sc_tr, num.folds = n_inner, num.resample = 1, verbose = 0)
   sc_tr <- train.model(sc_tr, method = method, verbose = 0)
-  sc_tr <- make.predictions(sc_tr, siamcat.holdout = sc_te, verbose = 0)
-  pm <- pred_matrix(sc_tr)
-  prob <- as.numeric(pm[, 1]); ids <- rownames(pm)
-  truth <- (as.character(y[match(ids, rownames(rel))]) == pos)
+
+  sc_te <- normalize.features(sc_te, norm.param = norm_params(sc_tr),
+                              feature.type = "original", verbose = 0)
+  sc_te <- make.predictions(siamcat = sc_tr, siamcat.holdout = sc_te,
+                            normalize.holdout = FALSE, verbose = 0)
+
+  pm <- as.matrix(pred_matrix(sc_te))
+  prob <- rowMeans(pm)                 # media sobre resamples (aqui e' 1 so)
+  ids  <- rownames(pm)
+  truth <- as.character(y[match(ids, rownames(rel))]) == pos
   list(prob = prob, truth = truth, ids = ids)
 }
 
