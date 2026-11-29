@@ -109,7 +109,11 @@ load_cmd_study <- function(study_name) {
 ## ------------------------------------------------------------------
 ## Preparo identico ao do RUMBLE(): prepareData(min_prevalence = 0), fatores
 ## na ordem (referencia, classe de interesse). Devolve:
-##   rel  = abundancia relativa (samples x taxa), pre-CLR (= prep$features)
+##   rel  = matriz de entrada pre-CLR (= prep$features). Apesar do nome, NAO e'
+##          abundancia relativa: prepareData() so' usa proporcoes para decidir
+##          a prevalencia e devolve as contagens podadas (prune_taxa sobre o
+##          objeto de contagens). E' exatamente o que o RUMBLE() passa ao
+##          .apply_clr() (conferido em R/data_prep.R e R/run_analysis.R).
 ##   y    = fator (nivel 2 = classe de interesse)
 ## ------------------------------------------------------------------
 prep_like_rumble <- function(otu, meta, outcome_var = "study_condition",

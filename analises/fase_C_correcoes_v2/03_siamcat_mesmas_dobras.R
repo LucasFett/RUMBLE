@@ -18,7 +18,9 @@
 SMOKE   <- as.logical(Sys.getenv("RUMBLE_SMOKE", "FALSE"))
 REPEATS <- as.integer(Sys.getenv("RUMBLE_REPEATS", "5"))
 COHORTS <- c("Zeller", "Wirbel")
-SC_METHODS <- c(lasso = "lasso", RF = "randomForest")
+# ENET e RF sao os que tambem existem no RUMBLE (comparacao justa); lasso fica
+# como referencia, ja que e' o metodo padrao das vinhetas do SIAMCAT.
+SC_METHODS <- c(ENET = "enet", RF = "randomForest", lasso = "lasso")
 MODES   <- c("within", "global", "global_supervised")
 
 source("00_helpers.R")

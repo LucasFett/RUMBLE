@@ -79,6 +79,14 @@
 # Mude em UM lugar so. O valor muda os fluxos de RNG paralelo, entao numeros
 # gerados com valores diferentes NAO sao comparaveis entre si: fixe um e use
 # o mesmo em todos os scripts da rodada.
+## --- Adiamento (29/11/2026) -------------------------------------------------
+## Este script leva dias e estava na fila ANTES das analises da fase C. Para nao
+## travar a fila ja em andamento, ele so' roda se existir o arquivo RODAR_B04
+## nesta pasta. Sem o arquivo, para com erro; o laco da fila captura o erro e
+## segue para o proximo script. Para rodar depois: file.create("RODAR_B04").
+if (!file.exists("RODAR_B04")) stop("B04 adiado: crie o arquivo RODAR_B04 nesta pasta para roda-lo.")
+## ----------------------------------------------------------------------------
+
 N_CORES <- as.integer(Sys.getenv("RUMBLE_CORES", "16"))
 message("[servidor] n_cores = ", N_CORES)
 

@@ -9,6 +9,13 @@
 #       profundidade comum (percentil DEPTH_Q das profundidades; amostras
 #       abaixo sao removidas e contadas);
 #   (c) a mesma CV SEM rarefacao nas amostras que sobraram (comparacao justa).
+#   Alvos de rarefacao: percentil DEPTH_Q E alvos fixos baixos (FIXED_TARGETS).
+#   O percentil 10 de coortes com dezenas de milhoes de reads quase nao altera
+#   perfis MetaPhlAn; e' nos alvos baixos que a deteccao de taxons raros cai,
+#   que e' o canal pelo qual a profundidade poderia carregar o rotulo.
+#   (d) correlacao de Spearman entre profundidade e (i) numero de zeros e
+#       (ii) log da media geometrica por amostra (nota do orientador sobre o
+#       gradiente dentro da ausencia), em todas as amostras e dentro de cada classe.
 # As "contagens" do cMD (counts = TRUE) sao estimativas de leituras
 # (abundancia relativa x number_reads): a rarefacao e' aproximada
 # (amostragem multinomial a partir das proporcoes, com semente fixa). Diga
@@ -20,6 +27,7 @@ SMOKE   <- as.logical(Sys.getenv("RUMBLE_SMOKE", "FALSE"))
 REPEATS <- as.integer(Sys.getenv("RUMBLE_REPEATS", "5"))
 COHORTS <- c("Wirbel", "Zeller")
 DEPTH_Q <- 0.10
+FIXED_TARGETS <- c(t1M = 1e6, t100k = 1e5)
 MODELS_DEP <- c("RF", "ENET")
 
 source("00_helpers.R")
@@ -60,27 +68,50 @@ for (cn in COHORTS) {
              file.path(OUT_DIR, "auc_so_profundidade.tsv"))
   log_msg(cn, ": AUC so-profundidade = ", round(auc_depth, 3), " (Wilcoxon p = ", signif(wt, 3), ")")
 
-  ## (b,c) rarefacao
-  target <- as.integer(floor(quantile(depth, DEPTH_Q, na.rm = TRUE)))
-  keep <- which(depth >= target)
-  log_msg(cn, ": profundidade comum = ", target, "; amostras mantidas ", length(keep), "/", length(depth))
-  if (length(unique(cls[keep])) < 2) { log_msg("classe unica apos rarefacao, pulando ", cn); next }
-  otu_k <- dat$otu[keep, , drop = FALSE]; meta_k <- dat$meta[keep, , drop = FALSE]
-  otu_r <- rarefy_to(otu_k, target)
+  ## (d) profundidade x numero de zeros x media geometrica (taxons com prevalencia >= 10%)
+  cm <- as.matrix(dat$otu)
+  prev_ok <- colMeans(sweep(cm, 1, pmax(rowSums(cm), 1), "/") > CFG$min_abundance) >= CFG$min_prevalence
+  cm <- cm[, prev_ok, drop = FALSE]
+  nz <- rowSums(cm == 0)
+  lgm <- rowMeans(log(ifelse(cm == 0, CFG$pseudocount, cm)))
+  cor_rows <- list(data.frame(cohort = cn, grupo = "todas", n = length(depth),
+                              rho_prof_zeros = suppressWarnings(stats::cor(depth, nz, method = "spearman")),
+                              rho_prof_logmg = suppressWarnings(stats::cor(depth, lgm, method = "spearman"))))
+  for (cl in levels(cls)) {
+    ii <- which(cls == cl)
+    cor_rows[[cl]] <- data.frame(cohort = cn, grupo = cl, n = length(ii),
+                                 rho_prof_zeros = suppressWarnings(stats::cor(depth[ii], nz[ii], method = "spearman")),
+                                 rho_prof_logmg = suppressWarnings(stats::cor(depth[ii], lgm[ii], method = "spearman")))
+  }
+  append_tsv(dplyr::bind_rows(cor_rows), file.path(OUT_DIR, "correlacao_profundidade_zeros_mg.tsv"))
 
-  for (variant in c("original_subset", "rarefeito")) {
-    mat <- if (variant == "rarefeito") otu_r else otu_k
-    pp <- prep_like_rumble(mat, meta_k)
-    for (r in seq_len(REPEATS)) {
-      unit <- paste(cn, variant, paste0("rep", r), sep = "_")
-      if (is_done(unit)) next
-      t0 <- Sys.time()
-      tryCatch({
-        res <- nested_cv_once(pp$rel, pp$counts, pp$y, repeat_id = r, mode = "within", models = MODELS_DEP)
-        m <- res$metrics; m$cohort <- cn; m$variant <- variant; m$n_amostras <- nrow(pp$rel); m$depth_comum <- target
-        append_tsv(m, F_MET); mark_done(unit)
-        log_msg(unit, " concluido em ", format(Sys.time() - t0))
-      }, error = function(e) log_error(unit, e))
+  ## (b,c) rarefacao em varios alvos
+  targets <- c(q10 = as.integer(floor(quantile(depth, DEPTH_Q, na.rm = TRUE))), FIXED_TARGETS)
+  for (tl in names(targets)) {
+    target <- as.integer(targets[[tl]])
+    keep <- which(depth >= target)
+    log_msg(cn, " [", tl, "]: profundidade comum = ", target, "; amostras mantidas ", length(keep), "/", length(depth))
+    if (length(unique(cls[keep])) < 2) { log_msg("classe unica apos rarefacao, pulando ", cn, " ", tl); next }
+    otu_k <- dat$otu[keep, , drop = FALSE]; meta_k <- dat$meta[keep, , drop = FALSE]
+    otu_r <- rarefy_to(otu_k, target)
+    # o "original" so' muda quando muda o conjunto de amostras; rodar uma vez por conjunto
+    orig_label <- if (length(keep) == length(depth)) "original_todas" else paste0("original_subset_", tl)
+    for (variant in c(orig_label, paste0("rarefeito_", tl))) {
+      mat <- if (startsWith(variant, "rarefeito")) otu_r else otu_k
+      pp <- prep_like_rumble(mat, meta_k)
+      for (r in seq_len(REPEATS)) {
+        unit <- paste(cn, variant, paste0("rep", r), sep = "_")
+        if (is_done(unit)) next
+        t0 <- Sys.time()
+        tryCatch({
+          res <- nested_cv_once(pp$rel, pp$counts, pp$y, repeat_id = r, mode = "within", models = MODELS_DEP)
+          m <- res$metrics; m$cohort <- cn; m$variant <- variant; m$n_amostras <- nrow(pp$rel)
+          m$depth_comum <- if (startsWith(variant, "rarefeito")) target else NA_integer_
+          m$n_taxa_mean <- res$n_taxa_mean
+          append_tsv(m, F_MET); mark_done(unit)
+          log_msg(unit, " concluido em ", format(Sys.time() - t0))
+        }, error = function(e) log_error(unit, e))
+      }
     }
   }
 }
