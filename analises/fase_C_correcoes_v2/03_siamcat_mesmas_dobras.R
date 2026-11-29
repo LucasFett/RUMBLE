@@ -42,9 +42,12 @@ siamcat_fold <- function(rel, y, taxa, tr, te, method, seed, n_inner = 5L) {
   pos <- levels(y)[2]
   mk <- function(idx) {
     feat <- t(as.matrix(rel[idx, taxa, drop = FALSE]))          # taxons x amostras
-    meta <- data.frame(Group = as.character(y[idx]),
-                       row.names = rownames(rel)[idx])
-    siamcat(feat = feat, meta = meta, label = "Group", case = pos, verbose = 0)
+    # Sem meta: o siamcat() retira a coluna de rotulo do meta, e um meta de uma
+    # coluna so ficaria com zero colunas ("Sample Data must have non-zero
+    # dimensions", erro do phyloseq no SMOKE de 29/11). O rotulo vai pronto.
+    lab <- create.label(label = setNames(as.character(y[idx]), rownames(rel)[idx]),
+                        case = pos, verbose = 0)
+    siamcat(feat = feat, label = lab, verbose = 0)
   }
   sc_tr <- mk(tr)
   sc_te <- mk(te)
