@@ -43,7 +43,12 @@ siamcat_fold <- function(rel, y, taxa, tr, te, method, seed, n_inner = 5L) {
   #     normalize.holdout = FALSE.
   pos <- levels(y)[2]
   mk <- function(idx) {
-    feat <- t(as.matrix(rel[idx, taxa, drop = FALSE]))          # taxons x amostras
+    # 'rel' sao contagens (= prep$features). O SIAMCAT espera abundancia
+    # relativa: proporcoes sobre TODOS os taxons da amostra, depois o recorte
+    # para os taxons retidos na dobra.
+    m <- as.matrix(rel[idx, , drop = FALSE])
+    m <- m / pmax(rowSums(m), 1)
+    feat <- t(m[, taxa, drop = FALSE])                           # taxons x amostras
     # Sem meta: o siamcat() retira a coluna de rotulo do meta, e um meta de uma
     # coluna so ficaria com zero colunas ("Sample Data must have non-zero
     # dimensions", erro do phyloseq no SMOKE de 29/11). O rotulo vai pronto.
@@ -54,6 +59,11 @@ siamcat_fold <- function(rel, y, taxa, tr, te, method, seed, n_inner = 5L) {
   sc_tr <- mk(tr)
   sc_te <- mk(te)
 
+  # O SIAMCAT exige filter.features() antes de normalize.features() (erro do
+  # 30/11: "Features have not yet been filtered"). A selecao de taxons ja foi
+  # feita fora (mesma regra do RUMBLE na dobra), entao o filtro aqui so tira
+  # taxons com abundancia zero em todo o treino.
+  sc_tr <- filter.features(sc_tr, filter.method = "abundance", cutoff = 0, verbose = 0)
   sc_tr <- normalize.features(sc_tr, norm.method = "log.std",
                               norm.param = list(log.n0 = 1e-06, sd.min.q = 0.1),
                               verbose = 0)
