@@ -21,6 +21,9 @@ SCENARIOS <- data.frame(
   fold = c(4, 2, 1), stringsAsFactors = FALSE)
 N_SAMPLES <- 120L; N_TAXA <- 300L; NSIG <- 10L; TOP_N <- 20L
 MODELS_SIM <- c("RF", "XGB", "ENET")   # 3 modelos: o consenso precisa de mais de um
+# SHAP "fast" (fastshap): com "dalex" cada RUMBLE() levava ~14 h (SHAP em treino
+# e teste), inviavel para 15 rodadas. Nos estudos de caso o ranking do fastshap
+# concordou com o do DALEX (Spearman >= 0,99), o que justifica a troca aqui.
 
 source("00_helpers.R")
 init_out(file.path("resultados_fase_C", "04_simulacao"), "04")
@@ -58,7 +61,7 @@ for (s in seq_len(nrow(SCENARIOS))) for (rep in seq_len(N_SIM)) {
                   class_of_interest = "case", project_name = paste0("SIM_", unit),
                   min_prevalence = 0.10, outer_folds = 3, cv_folds = 5,
                   grid_size = if (SMOKE) 3 else 30, rf_trees = if (SMOKE) 100 else 500,
-                  n_cores = N_CORES, shap_method = "dalex", shap_reps = if (SMOKE) 5 else 25,
+                  n_cores = N_CORES, shap_method = "fast", shap_reps = if (SMOKE) 5 else 25,
                   models = MODELS_SIM, seed = 42L, output_dir = NULL,
                   metric_cutoffs = NULL, run_da = TRUE, da_method = "wilcoxon", top_n = TOP_N, verbose = FALSE)
     met <- as.data.frame(res$metrics)
