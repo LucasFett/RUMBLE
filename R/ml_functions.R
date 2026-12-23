@@ -215,8 +215,37 @@ NULL
 }
 
 ## ------------------------------------------------------------------
+## Random Forest search grid
+## ------------------------------------------------------------------
+#' Hyperparameter grid for the Random Forest.
+#'
+#' \itemize{
+#'   \item \code{"wide"}: returns \code{grid_size} unchanged, so
+#'     \code{tune::tune_grid()} builds its space-filling design over the full
+#'     range of \code{mtry} (1 to p) and \code{min_n}.
+#'   \item \code{"narrow"}: \code{mtry} in \{sqrt(p)/2, sqrt(p), 2 sqrt(p)\}
+#'     crossed with \code{min_n} in \{5, 10\}.
+#'   \item \code{"fixed"}: a single configuration, \code{mtry = sqrt(p)} and
+#'     \code{min_n = 10}, the \pkg{ranger} defaults for probability forests.
+#' }
+#'
+#' @noRd
+.rfGrid <- function(rf_tuning, n_features, grid_size) {
+  if (identical(rf_tuning, "wide")) return(grid_size)
+
+  root <- sqrt(n_features)
+  mtry <- if (identical(rf_tuning, "fixed")) floor(root) else round(root * c(0.5, 1, 2))
+  mtry <- unique(as.integer(pmin(pmax(mtry, 1), n_features)))
+  min_n <- if (identical(rf_tuning, "fixed")) 10L else c(5L, 10L)
+
+  tibble::as_tibble(expand.grid(mtry = mtry, min_n = min_n))
+}
+
+## ------------------------------------------------------------------
 ## Tune hyperparameters
 ## ------------------------------------------------------------------
+#' @param rf_tuning Hyperparameter search used for RF only; see
+#'   \code{.rfGrid()}. The other models always use \code{grid_size}.
 #' @param fold_id Identifier of the outer fold this call belongs to (used
 #'   only to label diagnostic entries in the \code{tuning_failures}
 #'   attribute below; has no effect on the tuning itself). Optional.
@@ -233,7 +262,11 @@ NULL
 #' @noRd
 .tuneModels <- function(workflows, train_data, target_var,
                         grid_size = 10L, cv_folds = 5L,
-                        n_cores = 1L, seed = 42L, fold_id = NA) {
+                        n_cores = 1L, seed = 42L, fold_id = NA,
+                        rf_tuning = c("wide", "narrow", "fixed")) {
+
+  rf_tuning <- match.arg(rf_tuning)
+  n_features <- sum(colnames(train_data) != target_var)
 
   withr::with_seed(seed, {
     folds <- rsample::vfold_cv(
@@ -270,7 +303,11 @@ NULL
       res <- tune::tune_grid(
         wf,
         resamples = folds,
-        grid = grid_size,
+        grid = if (identical(name, "RF")) {
+          .rfGrid(rf_tuning, n_features, grid_size)
+        } else {
+          grid_size
+        },
         metrics = metrics,
         control = tune::control_grid(
           save_pred = TRUE,
@@ -342,11 +379,62 @@ NULL
 
 
 ## ------------------------------------------------------------------
+## Inner-fold ensemble
+## ------------------------------------------------------------------
+#' Fit one model per inner cross-validation split and average them.
+#'
+#' Refits the finalized workflow (winning hyperparameters) on the analysis
+#' portion of each inner split already used for tuning. No outer test sample
+#' is involved. The result predicts like a fitted workflow, so evaluation,
+#' DALEX/fastshap explainers and \code{RUMBLE_crossCohort()} use it as is.
+#'
+#' @param tuned_model One element of the \code{.tuneModels()} output.
+#' @noRd
+.fitInnerEnsemble <- function(tuned_model) {
+  members <- lapply(tuned_model$tuning_results$splits, function(split) {
+    parsnip::fit(tuned_model$final_workflow, data = rsample::analysis(split))
+  })
+  structure(list(members = members), class = "rumble_ensemble")
+}
+
+#' Predict from an Inner-Fold Ensemble
+#'
+#' Averages the class probabilities of the member models. The predicted class
+#' is the one with the highest average probability.
+#'
+#' @param object A \code{rumble_ensemble} object, as stored in
+#'   \code{model_fit} when \code{RUMBLE(ensemble_inner = TRUE)}.
+#' @param new_data Data.frame of predictors.
+#' @param type Either \code{"prob"} or \code{"class"}.
+#' @param ... Not used.
+#' @return A tibble in the same format as the \code{predict()} method of a
+#'   fitted \pkg{workflows} object.
+#' @keywords internal
+#' @export
+predict.rumble_ensemble <- function(object, new_data, type = c("class", "prob"), ...) {
+  type <- match.arg(type)
+
+  member_probs <- lapply(object$members, function(m) {
+    as.matrix(stats::predict(m, new_data, type = "prob"))
+  })
+  avg <- Reduce(`+`, member_probs) / length(member_probs)
+  if (type == "prob") return(tibble::as_tibble(avg))
+
+  classes <- sub("^\\.pred_", "", colnames(avg))
+  tibble::tibble(
+    .pred_class = factor(classes[max.col(avg, ties.method = "first")], levels = classes)
+  )
+}
+
+## ------------------------------------------------------------------
 ## Evaluate final models on test set
 ## ------------------------------------------------------------------
+#' @param ensemble_inner If \code{TRUE}, the final model of each algorithm is
+#'   the average of the inner-fold models (see \code{.fitInnerEnsemble()})
+#'   instead of a single refit on the whole outer training set.
 #' @noRd
 .evaluateModels <- function(tuned_results, train_data,
-                            test_data, target_var) {
+                            test_data, target_var, ensemble_inner = FALSE) {
 
   message("Evaluating models on test set...")
   metrics_fn <- yardstick::metric_set(
@@ -369,8 +457,11 @@ NULL
   purrr::imap(tuned_results, function(obj, name) {
     message("  Fitting final model: ", name)
 
-    fitted_wf <- parsnip::fit(obj$final_workflow,
-                              data = train_data)
+    fitted_wf <- if (isTRUE(ensemble_inner)) {
+      .fitInnerEnsemble(obj)
+    } else {
+      parsnip::fit(obj$final_workflow, data = train_data)
+    }
 
     preds <- dplyr::bind_cols(
       sample_id = rownames(test_data), # <-- Nova linha garantindo o ID da amostra

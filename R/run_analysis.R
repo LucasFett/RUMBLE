@@ -72,6 +72,27 @@
 #'   does when a model is dropped by \code{metric_cutoffs}.
 #' @param xgb_trees Integer. Number of trees for XGBoost (default 1000).
 #' @param rf_trees Integer. Number of trees for Random Forest (default 500).
+#' @param rf_tuning Character. Hyperparameter search for Random Forest.
+#'   \code{"wide"} (default) explores \code{grid_size} combinations over the
+#'   full range of \code{mtry}; \code{"narrow"} tests only \code{mtry} equal
+#'   to half, one and two times the square root of the number of taxa, with
+#'   \code{min_n} of 5 or 10; \code{"fixed"} uses the \pkg{ranger} defaults
+#'   (\code{mtry} = square root of the number of taxa, \code{min_n} = 10). The
+#'   last two are meant for small cohorts, where the wide search tends to
+#'   select very different values across folds.
+#' @param ensemble_inner Logical. If \code{FALSE} (default), each algorithm is
+#'   refitted once on the whole outer training set with the selected
+#'   hyperparameters. If \code{TRUE}, one model is fitted per inner fold
+#'   (\code{cv_folds} models) and their predicted probabilities are averaged.
+#'   Metrics, SHAP values and permutation importance then all refer to the
+#'   averaged model, and prediction-heavy steps such as SHAP take roughly
+#'   \code{cv_folds} times longer.
+#' @param compute_train_shap Logical. Whether to also compute SHAP values on
+#'   the training folds (default \code{TRUE}). The consensus uses only the test
+#'   folds; the training values feed the magnitude and rank stability
+#'   diagnostics, which are not produced when this is \code{FALSE}. Because
+#'   SHAP is sampled, turning this off also changes the random draws used for
+#'   the test folds, so those values differ slightly between the two settings.
 #' @param min_prevalence Numeric. Minimum prevalence threshold for
 #'   taxa filtering (default 0.05).
 #' @param min_abundance Numeric. Minimum relative abundance to
@@ -216,7 +237,10 @@ RUMBLE <- function(input,
                    models = "all",
                    metric_cutoffs = NULL,
                    run_da = TRUE,
-                   da_method = c("wilcoxon", "ancombc", "aldex2")) {
+                   da_method = c("wilcoxon", "ancombc", "aldex2"),
+                   rf_tuning = c("wide", "narrow", "fixed"),
+                   ensemble_inner = FALSE,
+                   compute_train_shap = TRUE) {
 
   msg <- function(...) {
     if (verbose) message(...)
@@ -236,6 +260,15 @@ RUMBLE <- function(input,
 
   # Validate class_balance_method parameter
   class_balance_method <- match.arg(class_balance_method)
+
+  # Validate rf_tuning and the logical switches
+  rf_tuning <- match.arg(rf_tuning)
+  for (arg in c("ensemble_inner", "compute_train_shap")) {
+    value <- get(arg)
+    if (!is.logical(value) || length(value) != 1L || is.na(value)) {
+      stop("'", arg, "' must be TRUE or FALSE.")
+    }
+  }
 
   # Validate shap_method ("exact" is a legacy alias of "dalex")
   shap_method <- match.arg(shap_method, c("dalex", "exact", "fast"))
@@ -517,12 +550,14 @@ RUMBLE <- function(input,
     tuned <- .tuneModels(
       workflows, train_data_filtered, outcome_var,
       grid_size = grid_size, cv_folds = cv_folds,
-      n_cores = n_cores, seed = seed, fold_id = fold_idx
+      n_cores = n_cores, seed = seed, fold_id = fold_idx,
+      rf_tuning = rf_tuning
     )
 
     # Evaluate on the outer fold test set
     final_models <- .evaluateModels(
-      tuned, train_data_filtered, test_data_filtered, outcome_var
+      tuned, train_data_filtered, test_data_filtered, outcome_var,
+      ensemble_inner = ensemble_inner
     )
 
     list(
@@ -688,14 +723,11 @@ RUMBLE <- function(input,
   ## ==================================================================
   ## 5. Interpretability (SHAP)
   ## ==================================================================
-  # The pipeline always computes SHAP on both the training and test sets:
-  compute_train <- TRUE
+  # The test-set signature is the primary consensus source and is always
+  # computed. The train-set signature (compute_train_shap) is kept for
+  # audit/debugging and for the magnitude/rank stability diagnostics.
+  compute_train <- compute_train_shap
   compute_test  <- TRUE
-
-  # Consolidation below therefore always builds the union of both sets --
-  # the train-set signature is kept for audit/debugging and for the
-  # magnitude/rank stability diagnostics, while the test-set signature is
-  # the primary consensus source.
 
   msg("[5/5] Computing feature importance (SHAP)...")
 
@@ -736,14 +768,16 @@ RUMBLE <- function(input,
     imp_train <- NULL
     imp_test <- NULL
 
-    # SHAP on Training set
-    msg("    - Computing SHAP on Train set...")
-    imp_train <- computeFeatureImportance(
-      explainers, res$train_data, outcome_var,
-      class_of_interest = class_of_interest, top_n = top_n,
-      repetitions = shap_reps, n_cores = n_cores, shap_method = shap_method,
-      verbose = FALSE
-    )
+    # SHAP on Training set (optional)
+    if (compute_train) {
+      msg("    - Computing SHAP on Train set...")
+      imp_train <- computeFeatureImportance(
+        explainers, res$train_data, outcome_var,
+        class_of_interest = class_of_interest, top_n = top_n,
+        repetitions = shap_reps, n_cores = n_cores, shap_method = shap_method,
+        verbose = FALSE
+      )
+    }
     if (!is.null(imp_train) && nrow(imp_train$shap_raw) > 0) {
       imp_train$shap_raw$fold <- res$fold_id
     }

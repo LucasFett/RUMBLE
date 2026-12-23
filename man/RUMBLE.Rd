@@ -36,7 +36,10 @@ RUMBLE(
   models = "all",
   metric_cutoffs = NULL,
   run_da = TRUE,
-  da_method = c("wilcoxon", "ancombc", "aldex2")
+  da_method = c("wilcoxon", "ancombc", "aldex2"),
+  rf_tuning = c("wide", "narrow", "fixed"),
+  ensemble_inner = FALSE,
+  compute_train_shap = TRUE
 )
 }
 \arguments{
@@ -180,6 +183,30 @@ models based on performance metrics. Default is \code{NULL} (no filtering).}
 \item{da_method}{Character. Differential abundance method to use.
 Options are \code{"wilcoxon"} (default), \code{"ancombc"}, or
 \code{"aldex2"}.}
+
+\item{rf_tuning}{Character. Hyperparameter search for Random Forest.
+\code{"wide"} (default) explores \code{grid_size} combinations over the
+full range of \code{mtry}; \code{"narrow"} tests only \code{mtry} equal
+to half, one and two times the square root of the number of taxa, with
+\code{min_n} of 5 or 10; \code{"fixed"} uses the \pkg{ranger} defaults
+(\code{mtry} = square root of the number of taxa, \code{min_n} = 10). The
+last two are meant for small cohorts, where the wide search tends to
+select very different values across folds.}
+
+\item{ensemble_inner}{Logical. If \code{FALSE} (default), each algorithm is
+refitted once on the whole outer training set with the selected
+hyperparameters. If \code{TRUE}, one model is fitted per inner fold
+(\code{cv_folds} models) and their predicted probabilities are averaged.
+Metrics, SHAP values and permutation importance then all refer to the
+averaged model, and prediction-heavy steps such as SHAP take roughly
+\code{cv_folds} times longer.}
+
+\item{compute_train_shap}{Logical. Whether to also compute SHAP values on
+the training folds (default \code{TRUE}). The consensus uses only the test
+folds; the training values feed the magnitude and rank stability
+diagnostics, which are not produced when this is \code{FALSE}. Because
+SHAP is sampled, turning this off also changes the random draws used for
+the test folds, so those values differ slightly between the two settings.}
 }
 \value{
 A named list with the following elements:

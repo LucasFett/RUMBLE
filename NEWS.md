@@ -1,3 +1,11 @@
+## RUMBLE (development version)
+
+All three options below are off by default, so existing results do not change.
+
+* **`ensemble_inner`:** when `TRUE`, the final model of each algorithm is the average of the models fitted on the inner cross-validation folds, instead of a single refit on the whole outer training set. Metrics, SHAP and permutation importance all refer to the averaged model. Prediction-heavy steps such as SHAP take roughly `cv_folds` times longer.
+* **`rf_tuning`:** `"wide"` (default) keeps the current search; `"narrow"` tests six configurations around `mtry = sqrt(p)`; `"fixed"` uses the `ranger` defaults.
+* **`compute_train_shap`:** when `FALSE`, SHAP is computed only on the test folds. The magnitude and rank stability diagnostics, which need the training values, are then not produced.
+
 ## RUMBLE 3.4.0
 
 ### Changes after the second round of manuscript review

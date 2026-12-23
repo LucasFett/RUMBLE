@@ -535,3 +535,104 @@ test_that("exported model_metrics.tsv carries per-model fold-reliability columns
   expect_true(all(c("n_folds_used", "n_folds_total") %in% colnames(metrics_table)))
   expect_true(all(metrics_table$n_folds_total == 2))
 })
+
+
+# --- rf_tuning, ensemble_inner, compute_train_shap ----------------------------
+
+toy_data <- function(n_samples = 40, n_taxa = 10) {
+  withr::with_seed(77, {
+    otu <- matrix(rpois(n_samples * n_taxa, lambda = 10), nrow = n_samples, ncol = n_taxa)
+  })
+  case <- seq(n_samples / 2 + 1, n_samples)
+  otu[case, 1:5] <- otu[case, 1:5] + 50L
+  dimnames(otu) <- list(paste0("Sample", seq_len(n_samples)), paste0("Taxa", seq_len(n_taxa)))
+  meta <- data.frame(Group = factor(rep(c("Control", "Disease"), each = n_samples / 2)),
+                     row.names = rownames(otu))
+  list(otu = otu, meta = meta)
+}
+
+run_toy <- function(..., n_samples = 40, grid_size = 2) {
+  toy <- toy_data(n_samples)
+  suppressWarnings(RUMBLE(
+    input = toy$otu, metadata = toy$meta, outcome_var = "Group",
+    class_of_interest = "Disease", run_da = FALSE, outer_folds = 2, cv_folds = 2,
+    grid_size = grid_size, shap_reps = 1, top_n = 2, xgb_trees = 5, rf_trees = 20,
+    shap_model = "consensus", verbose = FALSE, ...
+  ))
+}
+
+test_that(".rfGrid() returns the documented configurations", {
+  expect_identical(.rfGrid("wide", 100, 30L), 30L)
+
+  narrow <- .rfGrid("narrow", 100, 30L)
+  expect_setequal(narrow$mtry, c(5, 10, 20))
+  expect_setequal(narrow$min_n, c(5, 10))
+  expect_equal(nrow(narrow), 6)
+
+  fixed <- .rfGrid("fixed", 150, 30L)
+  expect_equal(nrow(fixed), 1)
+  expect_equal(c(fixed$mtry, fixed$min_n), c(12, 10))
+
+  # mtry never exceeds the number of features
+  expect_true(all(.rfGrid("narrow", 2, 30L)$mtry <= 2))
+})
+
+test_that("inner-fold ensemble averages exactly the inner models", {
+  toy <- toy_data()
+  df <- as.data.frame(toy$otu)
+  df$Group <- toy$meta$Group
+  train <- df[c(1:14, 21:34), ]
+  test <- df[c(15:20, 35:40), ]
+
+  wfs <- .buildWorkflows(.buildRecipe(train, "Group"), rf_trees = 20)["RF"]
+  tuned <- .tuneModels(wfs, train, "Group", cv_folds = 3, rf_tuning = "fixed")
+  fit <- .evaluateModels(tuned, train, test, "Group", ensemble_inner = TRUE)$RF
+
+  expect_s3_class(fit$model_fit, "rumble_ensemble")
+  expect_length(fit$model_fit$members, 3)
+
+  # Reference computed independently of the ensemble code
+  splits <- tuned$RF$tuning_results$splits
+  reference <- rowMeans(sapply(splits, function(s) {
+    m <- parsnip::fit(tuned$RF$final_workflow, data = rsample::analysis(s))
+    predict(m, test, type = "prob")$.pred_Disease
+  }))
+  expect_equal(fit$predictions$.pred_Disease, reference)
+  expect_equal(fit$predictions$.pred_Control, 1 - reference)
+  expect_identical(levels(fit$predictions$.pred_class), levels(train$Group))
+  expect_identical(as.character(fit$predictions$.pred_class),
+                   ifelse(reference > 0.5, "Disease", "Control"))
+
+  # No member saw an outer test sample
+  used <- unique(unlist(lapply(splits, function(s) rownames(rsample::analysis(s)))))
+  expect_length(intersect(used, rownames(test)), 0)
+})
+
+test_that("RUMBLE() runs with the ensemble, narrow RF tuning and no train SHAP", {
+  # More samples than the other toy runs: with 40, XGB cannot split and fails to tune
+  res <- run_toy(ensemble_inner = TRUE, rf_tuning = "narrow", compute_train_shap = FALSE,
+                 n_samples = 80, grid_size = 4)
+
+  expect_setequal(names(res$models), c("RF", "XGB", "ENET", "KNN"))
+  expect_equal(nrow(res$importance$shap_raw_train), 0)
+  expect_setequal(unique(res$importance$shap_raw_test$model), res$selected_models)
+  expect_gt(nrow(res$integrated_table), 0)
+
+  rf_hp <- res$hyperparameters[res$hyperparameters$Model == "RF", ]
+  expect_true(all(rf_hp$Value[rf_hp$Parameter == "min_n"] %in% c("5", "10")))
+})
+
+test_that("compute_train_shap does not change predictions or metrics", {
+  with_train <- run_toy(models = c("RF", "ENET"))
+  without_train <- run_toy(models = c("RF", "ENET"), compute_train_shap = FALSE)
+
+  expect_gt(nrow(with_train$importance$shap_raw_train), 0)
+  expect_equal(with_train$metrics, without_train$metrics)
+  expect_equal(with_train$models$RF$predictions, without_train$models$RF$predictions)
+})
+
+test_that("new switches reject invalid values", {
+  expect_error(run_toy(ensemble_inner = NA), "'ensemble_inner' must be TRUE or FALSE")
+  expect_error(run_toy(compute_train_shap = "yes"), "'compute_train_shap' must be TRUE or FALSE")
+  expect_error(run_toy(rf_tuning = "tiny"), "should be one of")
+})
