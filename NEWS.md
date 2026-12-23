@@ -4,6 +4,7 @@ New options, off by default, so existing results do not change:
 
 * **`ensemble_inner`:** when `TRUE`, the final model of each algorithm is the average of the models fitted on the inner cross-validation folds, instead of a single refit on the whole outer training set. Metrics, SHAP and permutation importance all refer to the averaged model. Prediction-heavy steps such as SHAP take roughly `cv_folds` times longer.
 * **`rf_tuning`:** `"wide"` (default) keeps the current search; `"narrow"` tests six configurations around `mtry = sqrt(p)`; `"fixed"` uses the `ranger` defaults.
+* **`transform`:** `"clr"` (default) or `"log_std"`, the log10 of the relative abundance, standardized inside the recipe with training statistics. `RUMBLE_crossCohort()` reuses the transformation of the source models.
 * **`compute_train_shap`:** when `FALSE`, SHAP is computed only on the test folds. The magnitude and rank stability diagnostics, which need the training values, are then not produced.
 
 New outputs, computed from SHAP values the pipeline already produces:
@@ -14,7 +15,8 @@ New outputs, computed from SHAP values the pipeline already produces:
 
 Correction:
 
-* **Undefined MCC:** when a model predicts a single class in an outer fold, MCC is undefined. Those folds used to be dropped from the average, which inflated the MCC used by `metric_cutoffs` and by the consensus weights. They now count as 0 and are flagged in the `undefined` column of `metrics_per_fold`; the exported metrics table gains `n_folds_mcc_defined`. Runs in which MCC was defined in every fold are not affected.
+* **F1 refers to the class of interest:** `f_meas` was computed for the reference class, because `yardstick` treats the first factor level as the event. It now refers to `class_of_interest` in `RUMBLE()`, in the inner cross-validation metrics and in `RUMBLE_crossCohort()`. No other metric changes, but F1 values from earlier versions are not comparable, and neither are `metric_cutoffs` set on `f_meas`.
+* **Undefined MCC and F1:** when a model predicts a single class in an outer fold, MCC is undefined, and so is F1 if that class is the reference. Those folds used to be dropped from the average, which inflated the values used by `metric_cutoffs` and by the consensus weights. They now count as 0 and are flagged in the `undefined` column of `metrics_per_fold`; the exported metrics table gains `n_folds_mcc_defined`. The fold weights of `RUMBLE_crossCohort()` follow the same rule. Runs in which both were defined in every fold are not affected.
 
 ## RUMBLE 3.4.0
 

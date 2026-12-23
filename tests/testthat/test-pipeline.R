@@ -640,11 +640,11 @@ test_that("new switches reject invalid values", {
 
 # --- undefined MCC, consensus stability, linearity, direction agreement -------
 
-test_that("undefined MCC counts as zero and is flagged", {
-  m <- data.frame(.metric = c("mcc", "mcc", "f_meas"), .estimate = c(NA, 0.6, NA))
-  fixed <- .zeroUndefinedMcc(m)
-  expect_equal(fixed$.estimate, c(0, 0.6, NA))
-  expect_equal(fixed$undefined, c(TRUE, FALSE, FALSE))
+test_that("undefined MCC and F1 count as zero and are flagged", {
+  m <- data.frame(.metric = c("mcc", "mcc", "f_meas", "roc_auc"), .estimate = c(NA, 0.6, NA, NA))
+  fixed <- .zeroUndefinedMetrics(m)
+  expect_equal(fixed$.estimate, c(0, 0.6, 0, NA))
+  expect_equal(fixed$undefined, c(TRUE, FALSE, TRUE, FALSE))
 
   # yardstick does return NA for a single predicted class
   truth <- factor(c("a", "a", "b", "b"))
@@ -747,4 +747,77 @@ test_that("RUMBLE() returns and exports the new tables", {
     "consensus_stability", "shap_linearity_by_model", "shap_linearity_by_taxon"), ".tsv")))))
   exported <- readr::read_tsv(file.path(out_dir, "toy_model_metrics.tsv"), show_col_types = FALSE)
   expect_true("n_folds_mcc_defined" %in% colnames(exported))
+})
+
+
+# --- F1 of the class of interest, transform -----------------------------------
+
+test_that("F1 refers to the class of interest in RUMBLE() and in the transfer", {
+  toy <- toy_data(60)
+  # Weak signal, so that the two classes have different F1 values
+  withr::local_seed(11)
+  toy$otu[] <- rpois(length(toy$otu), 10)
+  toy$otu[31:60, 1] <- toy$otu[31:60, 1] + 3L
+  out_dir <- withr::local_tempdir()
+  suppressWarnings(res <- RUMBLE(
+    toy$otu, toy$meta, "Group", "Disease", run_da = FALSE, outer_folds = 2, cv_folds = 2,
+    grid_size = 2, shap_reps = 1, rf_trees = 20, models = "RF", shap_model = "consensus",
+    compute_train_shap = FALSE, verbose = FALSE, output_dir = out_dir, project_name = "f1"
+  ))
+  f1 <- function(truth, pred, positive) {
+    2 * sum(truth == positive & pred == positive) / (sum(truth == positive) + sum(pred == positive))
+  }
+  pred <- res$models$RF$predictions
+  by_fold <- function(positive) {
+    vapply(split(pred, pred$fold), function(p) f1(p$Group, p$.pred_class, positive), numeric(1))
+  }
+  reported <- res$metrics_per_fold$.estimate[res$metrics_per_fold$.metric == "f_meas"]
+  expect_equal(reported, unname(by_fold("Disease")))
+  expect_false(isTRUE(all.equal(reported, unname(by_fold("Control")))))
+
+  suppressWarnings(cross <- RUMBLE_crossCohort(
+    file.path(out_dir, "f1_trained_fold_models.rds"), toy$otu, toy$meta, "Group", "Disease",
+    verbose = FALSE
+  ))
+  p <- cross$overall$predictions
+  m <- cross$overall$metrics
+  expect_equal(m$.estimate[m$.metric == "f_meas"], f1(p$truth, p$pred_class, "Disease"))
+})
+
+test_that("an undefined MCC gives the minimum weight in the transfer", {
+  m <- data.frame(.metric = c("mcc", "roc_auc"), .estimate = c(NA, 0.9))
+  expect_equal(.mccWeightForUnit(m, w_min = 0.01), 0.01)
+  expect_equal(.mccWeightForUnit(m[2, ], w_min = 0.01), 0.9)
+})
+
+test_that("transform = 'log_std' uses the sample total and is reused in the transfer", {
+  df <- data.frame(a = c(0, 10), b = c(5, 40), y = factor(c("n", "p")))
+  logged <- .transformTaxa(df, "y", "log_std", 1e-6, depths = c(50, 100))
+  expect_equal(logged$a, log10(c(0, 0.1) + 1e-6))
+  expect_equal(logged$b, log10(c(0.1, 0.4) + 1e-6))
+  expect_equal(logged$y, df$y)
+  expect_equal(.transformTaxa(df, "y"), .apply_clr(df, "y"))
+  expect_error(.transformTaxa(df, "y", "log_std"))
+
+  out_dir <- withr::local_tempdir()
+  res <- run_toy(models = c("RF", "ENET"), transform = "log_std", output_dir = out_dir,
+                 project_name = "log")
+  # Relative abundances: every value lies between log10(pseudocount) and 0
+  expect_true(all(res$importance$shap_raw_test$feature_value <= 1e-3))
+  expect_match(res$plots$shap_dependence$labels$x, "log10")
+
+  # Applying the fold models to their own cohort must reproduce, for each
+  # held-out sample, the prediction made in the outer test fold
+  folds <- readRDS(file.path(out_dir, "log_trained_fold_models.rds"))
+  expect_equal(folds[[1]]$transform, "log_std")
+  toy <- toy_data()
+  suppressWarnings(cross <- RUMBLE_crossCohort(
+    folds[1], toy$otu, toy$meta, "Group", "Disease", models = "RF", verbose = FALSE
+  ))
+  test_pred <- folds[[1]]$models$RF$predictions
+  same <- cross$per_model$RF$predictions
+  same <- same[match(test_pred$sample_id, same$sample_id), ]
+  expect_equal(same$prob_positive, test_pred$.pred_Disease)
+
+  expect_error(run_toy(transform = "rclr"), "should be one of")
 })

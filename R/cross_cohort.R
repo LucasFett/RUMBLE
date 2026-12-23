@@ -66,7 +66,9 @@ NULL
 ## ------------------------------------------------------------------
 #' @noRd
 .mccWeightForUnit <- function(metrics_df, w_min = 0.01) {
-  w <- metrics_df$.estimate[metrics_df$.metric == "mcc"]
+  # An undefined MCC (single predicted class) counts as zero, not as missing
+  w <- .zeroUndefinedMetrics(metrics_df)
+  w <- w$.estimate[w$.metric == "mcc"]
   if (length(w) == 0L || is.na(w[1])) {
     w <- metrics_df$.estimate[metrics_df$.metric == "roc_auc"]
   }
@@ -111,7 +113,8 @@ NULL
     yardstick::f_meas, yardstick::accuracy,
     yardstick::bal_accuracy, yardstick::mcc
   )
-  perf <- metrics_fn(predictions, truth = truth, estimate = pred_class)
+  perf <- metrics_fn(predictions, truth = truth, estimate = pred_class,
+                     event_level = "second")  # F1 refers to the class of interest
 
   auc <- tryCatch(
     yardstick::roc_auc(predictions, truth = truth, prob_positive, event_level = "second"),
@@ -473,12 +476,18 @@ RUMBLE_crossCohort <- function(fold_results,
       }
 
       aligned_raw <- .alignTargetToVocab(target_counts, vocab)
-      # .apply_clr() only needs *a* column matching its target_var argument
+      # .transformTaxa() only needs *a* column matching its target_var argument
       # to know which columns are taxa vs. outcome; the values in it are
       # never used, so the target cohort's own outcome factor is fine here.
       aligned_raw[[source_outcome_col]] <- target_outcome
-      aligned_clr <- .apply_clr(aligned_raw, source_outcome_col, pseudocount = pseudocount)
-      newdata <- aligned_clr[, vocab, drop = FALSE]
+      # Same transformation the fold's models were trained on. Objects saved by
+      # versions without the 'transform' option were always CLR.
+      aligned_data <- .transformTaxa(
+        aligned_raw, source_outcome_col,
+        transform = if (is.null(fr$transform)) "clr" else fr$transform,
+        pseudocount = pseudocount, depths = rowSums(target_counts)
+      )
+      newdata <- aligned_data[, vocab, drop = FALSE]
 
       source_positive_level <- levels(fr$train_data[[source_outcome_col]])[2]
       prob_df  <- stats::predict(mod_entry$model_fit, newdata, type = "prob")
@@ -512,7 +521,7 @@ RUMBLE_crossCohort <- function(fold_results,
         shap_fold <- tryCatch(
           computeFeatureImportance(
             explainer,
-            data = aligned_clr,
+            data = aligned_data,
             target_var = source_outcome_col,
             class_of_interest = source_positive_level,
             top_n = top_n,
@@ -553,7 +562,7 @@ RUMBLE_crossCohort <- function(fold_results,
     # SAME fold weights already used to combine this model's predicted
     # probabilities above -- a fold whose model is trusted more for its
     # prediction is trusted proportionally more for its explanation too.
-    # observation_id in shap_raw is a 1-based row index into aligned_clr,
+    # observation_id in shap_raw is a 1-based row index into aligned_data,
     # which is always ordered by target_ids regardless of that fold's
     # vocabulary, so observation_id is directly comparable across folds
     # for the same model without any re-alignment.

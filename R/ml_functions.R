@@ -312,6 +312,7 @@ NULL
         control = tune::control_grid(
           save_pred = TRUE,
           verbose = FALSE,
+          event_level = "second",
           allow_par = (n_cores > 1L)
         )
       )
@@ -473,7 +474,8 @@ predict.rumble_ensemble <- function(object, new_data, type = c("class", "prob"),
     perf <- metrics_fn(
       preds,
       truth = !!rlang::sym(target_var),
-      estimate = .pred_class
+      estimate = .pred_class,
+      event_level = "second"  # F1 refers to the class of interest
     )
 
     # Calculate ROC AUC if probability column exists

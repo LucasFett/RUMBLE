@@ -33,55 +33,7 @@ init_out(file.path("resultados_fase_C", "03_siamcat_mesmas_dobras"), "03")
 if (SMOKE) REPEATS <- 1L
 F_MET <- file.path(OUT_DIR, "metricas_por_dobra.tsv")
 
-siamcat_fold <- function(rel, y, taxa, tr, te, method, seed, n_inner = 5L) {
-  # Segue a vinheta oficial "SIAMCAT holdout" (bioconductor.org). Correcoes da
-  # primeira versao deste arquivo, que falhou no SMOKE de 29/11:
-  #   - o construtor e' siamcat(), nao create.siamcat();
-  #   - make.predictions() devolve o objeto do HOLDOUT, nao o de treino;
-  #   - normalizacao congelada: o holdout e' normalizado com norm_params() do
-  #     treino e feature.type = "original", e make.predictions() recebe
-  #     normalize.holdout = FALSE.
-  pos <- levels(y)[2]
-  mk <- function(idx) {
-    # 'rel' sao contagens (= prep$features). O SIAMCAT espera abundancia
-    # relativa: proporcoes sobre TODOS os taxons da amostra, depois o recorte
-    # para os taxons retidos na dobra.
-    m <- as.matrix(rel[idx, , drop = FALSE])
-    m <- m / pmax(rowSums(m), 1)
-    feat <- t(m[, taxa, drop = FALSE])                           # taxons x amostras
-    # Sem meta: o siamcat() retira a coluna de rotulo do meta, e um meta de uma
-    # coluna so ficaria com zero colunas ("Sample Data must have non-zero
-    # dimensions", erro do phyloseq no SMOKE de 29/11). O rotulo vai pronto.
-    lab <- create.label(label = setNames(as.character(y[idx]), rownames(rel)[idx]),
-                        case = pos, verbose = 0)
-    siamcat(feat = feat, label = lab, verbose = 0)
-  }
-  sc_tr <- mk(tr)
-  sc_te <- mk(te)
-
-  # O SIAMCAT exige filter.features() antes de normalize.features() (erro do
-  # 30/11: "Features have not yet been filtered"). A selecao de taxons ja foi
-  # feita fora (mesma regra do RUMBLE na dobra), entao o filtro aqui so tira
-  # taxons com abundancia zero em todo o treino.
-  sc_tr <- filter.features(sc_tr, filter.method = "abundance", cutoff = 0, verbose = 0)
-  sc_tr <- normalize.features(sc_tr, norm.method = "log.std",
-                              norm.param = list(log.n0 = 1e-06, sd.min.q = 0.1),
-                              verbose = 0)
-  set.seed(seed)
-  sc_tr <- create.data.split(sc_tr, num.folds = n_inner, num.resample = 1, verbose = 0)
-  sc_tr <- train.model(sc_tr, method = method, verbose = 0)
-
-  sc_te <- normalize.features(sc_te, norm.param = norm_params(sc_tr),
-                              feature.type = "original", verbose = 0)
-  sc_te <- make.predictions(siamcat = sc_tr, siamcat.holdout = sc_te,
-                            normalize.holdout = FALSE, verbose = 0)
-
-  pm <- as.matrix(pred_matrix(sc_te))
-  prob <- rowMeans(pm)                 # media sobre resamples (aqui e' 1 so)
-  ids  <- rownames(pm)
-  truth <- as.character(y[match(ids, rownames(rel))]) == pos
-  list(prob = prob, truth = truth, ids = ids)
-}
+# siamcat_fold() fica em 00_helpers.R (tambem usada pelo script 07)
 
 units_total <- length(COHORTS) * REPEATS * 2 * length(MODES) * length(SC_METHODS); first_timed <- FALSE
 for (cn in COHORTS) {

@@ -806,7 +806,7 @@ plotShapBeeswarm <- function(shap_raw, prediction_data = NULL, target_var = NULL
 #' Plot SHAP Dependence
 #'
 #' Displays SHAP dependence plots for the top features: feature abundance
-#' (CLR-transformed) on the x-axis against the raw SHAP contribution on the
+#' (transformed) on the x-axis against the raw SHAP contribution on the
 #' y-axis, one panel per taxon. Complements \code{plotShapBeeswarm()}: the
 #' beeswarm only insinuates the shape of the feature-to-SHAP relationship
 #' through a color gradient, while this plot shows it directly as a
@@ -821,11 +821,14 @@ plotShapBeeswarm <- function(shap_raw, prediction_data = NULL, target_var = NULL
 #' @param model Character or \code{NULL}. Optional model name to isolate a
 #'   specific model in the dependence plot.
 #' @param ncol Integer. Number of facet columns (default 4).
+#' @param transform Character. Transformation used in the analysis,
+#'   \code{"clr"} (default) or \code{"log_std"}; sets the x-axis label.
 #'
 #' @return A \code{ggplot} object.
 #'
 #' @export
-plotShapDependence <- function(shap_raw, top_n = 20L, model = NULL, ncol = 4L) {
+plotShapDependence <- function(shap_raw, top_n = 20L, model = NULL, ncol = 4L,
+                               transform = "clr") {
 
   if (!is.null(model)) {
     available_models <- unique(shap_raw$model)
@@ -869,7 +872,11 @@ plotShapDependence <- function(shap_raw, top_n = 20L, model = NULL, ncol = 4L) {
     ggplot2::facet_wrap(~ variable, scales = "free", ncol = ncol,
                         labeller = ggplot2::as_labeller(.shortenTaxonLabel)) +
     ggplot2::labs(
-      x = "Feature Value (CLR-transformed abundance)",
+      x = if (identical(transform, "log_std")) {
+        "Feature Value (log10 relative abundance)"
+      } else {
+        "Feature Value (CLR-transformed abundance)"
+      },
       y = "SHAP Value (Impact on Model Output)",
       title = plot_title
     ) +

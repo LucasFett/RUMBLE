@@ -104,6 +104,16 @@
 #'   \code{vignette("RUMBLE_tutorial")} or the manuscript's Section 2.1.1 for
 #'   the rationale behind the default value and its numerical effect on the
 #'   separation between structural zeros and rare biological signal.
+#' @param transform Character. Transformation applied to the taxa that pass the
+#'   intra-fold filter. \code{"clr"} (default) is the Centered Log-Ratio.
+#'   \code{"log_std"} is the base-10 logarithm of the relative abundance plus
+#'   \code{pseudocount}; the standardization to zero mean and unit variance is
+#'   done afterwards by the preprocessing recipe, with training statistics only.
+#'   Relative abundances use the total of all taxa in the sample. Unlike CLR,
+#'   \code{"log_std"} does not remove the compositional constraint, but each
+#'   value depends only on the taxon and the sample total, not on which other
+#'   taxa are absent. The choice is stored with the fold models, so
+#'   \code{\link{RUMBLE_crossCohort}} applies the same transformation.
 #' @param min_fold_frequency Numeric. Minimum fraction of outer folds in which
 #'   a feature must appear in the top-N to be included in the consensus ranking
 #'   (default 0.7, i.e., 70 percent of folds). This filters out unstable
@@ -164,7 +174,8 @@
 #'       tables describing linear and non-linear signatures (see
 #'       \code{\link{evaluateShapLinearity}}).
 #'     \item \code{metrics_per_fold}: Metrics of each model in each outer fold.
-#'       MCC is undefined when a model predicts a single class; it is then
+#'       F1 (\code{f_meas}) refers to \code{class_of_interest}. MCC and F1 can
+#'       be undefined when a model predicts a single class; they are then
 #'       reported as 0 and flagged in the \code{undefined} column.
 #'     \item \code{feature_frequency}: Feature selection frequency across folds.
 #'     \item \code{hyperparameter_stability}: Hyperparameter variance summary.
@@ -250,7 +261,8 @@ RUMBLE <- function(input,
                    da_method = c("wilcoxon", "ancombc", "aldex2"),
                    rf_tuning = c("wide", "narrow", "fixed"),
                    ensemble_inner = FALSE,
-                   compute_train_shap = TRUE) {
+                   compute_train_shap = TRUE,
+                   transform = c("clr", "log_std")) {
 
   msg <- function(...) {
     if (verbose) message(...)
@@ -271,8 +283,9 @@ RUMBLE <- function(input,
   # Validate class_balance_method parameter
   class_balance_method <- match.arg(class_balance_method)
 
-  # Validate rf_tuning and the logical switches
+  # Validate rf_tuning, transform and the logical switches
   rf_tuning <- match.arg(rf_tuning)
+  transform <- match.arg(transform)
   for (arg in c("ensemble_inner", "compute_train_shap")) {
     value <- get(arg)
     if (!is.logical(value) || length(value) != 1L || is.na(value)) {
@@ -528,8 +541,17 @@ RUMBLE <- function(input,
     # applied to the test set (test_data_filtered) before the CLR,
     # ensuring both sets share the same compositional space.
     # ---------------------------------------------------------------
-    train_data_filtered <- .apply_clr(train_data_filtered, outcome_var, pseudocount = pseudocount)
-    test_data_filtered  <- .apply_clr(test_data_filtered, outcome_var, pseudocount = pseudocount)
+    # With transform = "log_std" the log replaces the CLR at this same point.
+    depths <- rowSums(filtered_counts)
+    names(depths) <- rownames(filtered_counts)
+    train_data_filtered <- .transformTaxa(
+      train_data_filtered, outcome_var, transform = transform,
+      pseudocount = pseudocount, depths = depths[rownames(train_data_filtered)]
+    )
+    test_data_filtered <- .transformTaxa(
+      test_data_filtered, outcome_var, transform = transform,
+      pseudocount = pseudocount, depths = depths[rownames(test_data_filtered)]
+    )
     # ---------------------------------------------------------------
 
     # Build recipe and workflows. Class balancing (class_balance_method) is
@@ -576,6 +598,7 @@ RUMBLE <- function(input,
       test_data = test_data_filtered,
       tuned = tuned,
       models = final_models,
+      transform = transform,
       # Structured tuning-failure diagnostics for this fold (empty list if
       # every model tuned successfully) -- see .tuneModels().
       tuning_failures = attr(tuned, "tuning_failures")
@@ -593,7 +616,7 @@ RUMBLE <- function(input,
         dplyr::mutate(model = model_name, fold = res$fold_id)
     })
   })
-  all_metrics <- .zeroUndefinedMcc(all_metrics)
+  all_metrics <- .zeroUndefinedMetrics(all_metrics)
 
   # -------------------------------------------------------------------------
   # Per-model, per-fold tuning outcome (including complete failures). This
@@ -1197,7 +1220,7 @@ RUMBLE <- function(input,
         top_n = top_n, model = model_name
       )
       model_specific_plots$shap_dependence[[model_name]] <- plotShapDependence(
-        primary_shap, top_n = top_n, model = model_name
+        primary_shap, top_n = top_n, model = model_name, transform = transform
       )
       model_specific_plots$biomarker_integrated_spearman[[model_name]] <- plotBiomarkerIntegrated(
         filtered_counts = plot_filtered_counts, metadata = plot_metadata,
@@ -1227,7 +1250,7 @@ RUMBLE <- function(input,
       )
     } else { NULL },
     shap_dependence = if (nrow(primary_shap) > 0) {
-      plotShapDependence(primary_shap, top_n = top_n)
+      plotShapDependence(primary_shap, top_n = top_n, transform = transform)
     } else { NULL },
     shap_prevalence = if (nrow(primary_global_importance) > 0) {
       plotTaxaPrevalence(
@@ -1587,19 +1610,21 @@ RUMBLE <- function(input,
 ## Internal Helper Functions
 ## ==================================================================
 
-#' Count undefined MCC as zero
+#' Count undefined MCC and F1 as zero
 #'
-#' MCC is undefined (NA) when a model predicts a single class. Dropping those
-#' folds from the average would reward the model for its worst folds, inflating
-#' both the \code{metric_cutoffs} filter and the consensus weights. Zero is the
-#' value of a predictor with no association with the outcome.
+#' Both are undefined (NA) in folds in which a model predicts a single class
+#' (F1, when that class is not the class of interest). Dropping those folds from
+#' the average would reward the model for its worst folds, inflating both the
+#' \code{metric_cutoffs} filter and the consensus weights. Zero is the MCC of a
+#' predictor with no association with the outcome, and the F1 of one that finds
+#' no true positive.
 #'
 #' @param metrics Data.frame with \code{.metric} and \code{.estimate}.
 #' @return \code{metrics} with a logical \code{undefined} column.
 #' @noRd
-.zeroUndefinedMcc <- function(metrics) {
+.zeroUndefinedMetrics <- function(metrics) {
   if (nrow(metrics) == 0) return(metrics)
-  metrics$undefined <- metrics$.metric == "mcc" & is.na(metrics$.estimate)
+  metrics$undefined <- metrics$.metric %in% c("mcc", "f_meas") & is.na(metrics$.estimate)
   metrics$.estimate[metrics$undefined] <- 0
   metrics
 }
@@ -1698,6 +1723,27 @@ RUMBLE <- function(input,
     ) %>%
     dplyr::arrange(Model, dplyr::desc(n_unique_values))
 }
+#' Transform the retained taxa of one partition
+#'
+#' Both options work sample by sample, so nothing is learned from other samples.
+#'
+#' @param depths Numeric vector with the total of all taxa in each sample, in the
+#'   row order of \code{data}. Only used by \code{"log_std"}.
+#' @inheritParams .apply_clr
+#' @noRd
+.transformTaxa <- function(data, target_var, transform = "clr", pseudocount = 1e-6,
+                           depths = NULL) {
+  if (identical(transform, "clr")) {
+    return(.apply_clr(data, target_var, pseudocount = pseudocount))
+  }
+  stopifnot(identical(transform, "log_std"), length(depths) == nrow(data), !anyNA(depths))
+
+  taxa_cols <- setdiff(colnames(data), target_var)
+  depths[depths == 0] <- 1
+  data[, taxa_cols] <- log10(as.matrix(data[, taxa_cols]) / unname(depths) + pseudocount)
+  data
+}
+
 #' Apply Centered Log-Ratio (CLR) Transformation
 #'
 #' @description Internal function to apply CLR intra-fold to avoid data leakage.

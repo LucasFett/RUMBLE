@@ -39,7 +39,8 @@ RUMBLE(
   da_method = c("wilcoxon", "ancombc", "aldex2"),
   rf_tuning = c("wide", "narrow", "fixed"),
   ensemble_inner = FALSE,
-  compute_train_shap = TRUE
+  compute_train_shap = TRUE,
+  transform = c("clr", "log_std")
 )
 }
 \arguments{
@@ -207,6 +208,17 @@ folds; the training values feed the magnitude and rank stability
 diagnostics, which are not produced when this is \code{FALSE}. Because
 SHAP is sampled, turning this off also changes the random draws used for
 the test folds, so those values differ slightly between the two settings.}
+
+\item{transform}{Character. Transformation applied to the taxa that pass the
+intra-fold filter. \code{"clr"} (default) is the Centered Log-Ratio.
+\code{"log_std"} is the base-10 logarithm of the relative abundance plus
+\code{pseudocount}; the standardization to zero mean and unit variance is
+done afterwards by the preprocessing recipe, with training statistics only.
+Relative abundances use the total of all taxa in the sample. Unlike CLR,
+\code{"log_std"} does not remove the compositional constraint, but each
+value depends only on the taxon and the sample total, not on which other
+taxa are absent. The choice is stored with the fold models, so
+\code{\link{RUMBLE_crossCohort}} applies the same transformation.}
 }
 \value{
 A named list with the following elements:
@@ -228,7 +240,8 @@ models or two folds are available.
 tables describing linear and non-linear signatures (see
 \code{\link{evaluateShapLinearity}}).
 \item \code{metrics_per_fold}: Metrics of each model in each outer fold.
-MCC is undefined when a model predicts a single class; it is then
+F1 (\code{f_meas}) refers to \code{class_of_interest}. MCC and F1 can
+be undefined when a model predicts a single class; they are then
 reported as 0 and flagged in the \code{undefined} column.
 \item \code{feature_frequency}: Feature selection frequency across folds.
 \item \code{hyperparameter_stability}: Hyperparameter variance summary.

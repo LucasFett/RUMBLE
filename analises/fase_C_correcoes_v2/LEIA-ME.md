@@ -19,7 +19,8 @@ AVISO: scripts escritos sem R disponivel, SEM TESTE. Sempre rode primeiro em SMO
 | 04 | `04_simulacao_sinal_conhecido.R` | recuperacao de biomarcadores com sinal conhecido | horas (SHAP) |
 | 05 | `05_leave_one_cohort_out.R` | LOCO com varias coortes cMD | horas |
 | 06 | `06_sensibilidade_profundidade.R` | sensibilidade a profundidade (rarefacao) | horas |
-| 07 | `07_variantes_nas_mesmas_dobras.R` | efeito do ensemble interno e da busca menor do RF, nas dobras do 02 e 03 | horas |
+| 07 | `07_variantes_nas_mesmas_dobras.R` | de onde vem a diferenca para o SIAMCAT (ensemble, busca do RF, transformacao, prevalencia, balanceamento) | horas |
+| 08 | `08_loco_variantes.R` | confirmacao das variantes em coortes de fora (depende do 05) | horas a dias |
 
 Cada script: 1) `SMOKE <- TRUE` (minutos); 2) `SMOKE <- FALSE` com REPEATS=1 e veja a projecao no log; 3) rodada completa. Todos retomam de onde pararam (pasta `done/`). Erros por unidade vao para `erros_*.txt` e o script segue.
 

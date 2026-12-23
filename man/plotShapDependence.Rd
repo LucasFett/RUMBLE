@@ -4,7 +4,13 @@
 \alias{plotShapDependence}
 \title{Plot SHAP Dependence}
 \usage{
-plotShapDependence(shap_raw, top_n = 20L, model = NULL, ncol = 4L)
+plotShapDependence(
+  shap_raw,
+  top_n = 20L,
+  model = NULL,
+  ncol = 4L,
+  transform = "clr"
+)
 }
 \arguments{
 \item{shap_raw}{A data.frame of raw SHAP values (must contain
@@ -17,13 +23,16 @@ plotShapDependence(shap_raw, top_n = 20L, model = NULL, ncol = 4L)
 specific model in the dependence plot.}
 
 \item{ncol}{Integer. Number of facet columns (default 4).}
+
+\item{transform}{Character. Transformation used in the analysis,
+\code{"clr"} (default) or \code{"log_std"}; sets the x-axis label.}
 }
 \value{
 A \code{ggplot} object.
 }
 \description{
 Displays SHAP dependence plots for the top features: feature abundance
-(CLR-transformed) on the x-axis against the raw SHAP contribution on the
+(transformed) on the x-axis against the raw SHAP contribution on the
 y-axis, one panel per taxon. Complements \code{plotShapBeeswarm()}: the
 beeswarm only insinuates the shape of the feature-to-SHAP relationship
 through a color gradient, while this plot shows it directly as a
