@@ -1,10 +1,20 @@
 ## RUMBLE (development version)
 
-All three options below are off by default, so existing results do not change.
+New options, off by default, so existing results do not change:
 
 * **`ensemble_inner`:** when `TRUE`, the final model of each algorithm is the average of the models fitted on the inner cross-validation folds, instead of a single refit on the whole outer training set. Metrics, SHAP and permutation importance all refer to the averaged model. Prediction-heavy steps such as SHAP take roughly `cv_folds` times longer.
 * **`rf_tuning`:** `"wide"` (default) keeps the current search; `"narrow"` tests six configurations around `mtry = sqrt(p)`; `"fixed"` uses the `ranger` defaults.
 * **`compute_train_shap`:** when `FALSE`, SHAP is computed only on the test folds. The magnitude and rank stability diagnostics, which need the training values, are then not produced.
+
+New outputs, computed from SHAP values the pipeline already produces:
+
+* **`evaluateConsensusStability()`:** compares the fold-to-fold agreement of the consensus ranking with that of each model. Returned as `consensus_stability`.
+* **`evaluateShapLinearity()`:** describes which taxa are selected by the linear model, by the non-linear models, or by both, and how far each abundance-SHAP relationship departs from a straight line. Returned as `shap_linearity`.
+* **`Direction_Agreement`** in the integrated biomarker table flags taxa for which the model and the univariate test point in opposite directions.
+
+Correction:
+
+* **Undefined MCC:** when a model predicts a single class in an outer fold, MCC is undefined. Those folds used to be dropped from the average, which inflated the MCC used by `metric_cutoffs` and by the consensus weights. They now count as 0 and are flagged in the `undefined` column of `metrics_per_fold`; the exported metrics table gains `n_folds_mcc_defined`. Runs in which MCC was defined in every fold are not affected.
 
 ## RUMBLE 3.4.0
 

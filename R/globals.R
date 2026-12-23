@@ -50,7 +50,10 @@ utils::globalVariables(c(
   "Prob_True_Class", "SD_Inner", "Spearman", "Spearman (Top N)",
   "True_Class", "abs_contribution", "feature_val_scaled", "fold",
   "importance", "is_top_quadrant", "mean_abs_shap_test", "mean_abs_shap_train",
-  "is_stable",
+  "is_stable", "undefined", "selected", "n_selected", "n_folds", "fit",
+  "r2_linear", "r2_flexible", "mean_abs_shap", "linear_frequency",
+  "nonlinear_frequency", "profile", "n_folds_fitted", "nonlinear_gain",
+  "selection_frequency", "mean_jaccard_top20",
   "mean_estimate", "mean_tpr", "model_freq", "model_n_folds", "point_color",
   "sample_id", "scaled_abs_contribution", "sd_auc", "sd_estimate", "sd_tpr",
   "std_err", "tpr", "ymax", "ymin"

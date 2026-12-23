@@ -42,7 +42,14 @@ getIntegratedBiomarkerTable(
 \item{model}{Character. Optional model name to plot model-specific SHAP.}
 }
 \value{
-A data.frame with the integrated metrics.
+A data.frame with the integrated metrics. When differential abundance
+results are given, \code{Direction_Agreement} compares the direction of the
+model-derived association with the sign of the fold change:
+\code{"agree"}, \code{"disagree"}, or \code{"disagree (significant)"} when
+the adjusted p-value is also below 0.05. It is \code{NA} when either
+direction is missing or zero. A disagreement is not necessarily an error:
+the model's association is conditional on the other taxa, and a fold change
+of means can be driven by a few samples.
 }
 \description{
 Builds a comprehensive data.frame containing SHAP importance, taxonomic

@@ -1212,7 +1212,14 @@ summariseMetrics <- function(final_models) {
 #'
 #' @inheritParams plotBiomarkerIntegrated
 #'
-#' @return A data.frame with the integrated metrics.
+#' @return A data.frame with the integrated metrics. When differential abundance
+#'   results are given, \code{Direction_Agreement} compares the direction of the
+#'   model-derived association with the sign of the fold change:
+#'   \code{"agree"}, \code{"disagree"}, or \code{"disagree (significant)"} when
+#'   the adjusted p-value is also below 0.05. It is \code{NA} when either
+#'   direction is missing or zero. A disagreement is not necessarily an error:
+#'   the model's association is conditional on the other taxa, and a fold change
+#'   of means can be driven by a few samples.
 #' @export
 getIntegratedBiomarkerTable <- function(filtered_counts,
                                         metadata,
@@ -1284,6 +1291,17 @@ getIntegratedBiomarkerTable <- function(filtered_counts,
     df_integrated$DA_p_val <- NA
     df_integrated$DA_adj_p_val <- NA
   }
+
+  # 4. Do the model and the univariate test point in the same direction?
+  # Both are positive when the taxon is associated with the class of interest.
+  product <- sign(df_integrated$Direction) * sign(as.numeric(df_integrated$DA_logFC))
+  significant <- !is.na(df_integrated$DA_adj_p_val) & df_integrated$DA_adj_p_val < 0.05
+  df_integrated$Direction_Agreement <- dplyr::case_when(
+    is.na(product) | product == 0 ~ NA_character_,
+    product > 0 ~ "agree",
+    significant ~ "disagree (significant)",
+    TRUE ~ "disagree"
+  )
 
   # Ensure order matches the plot (descending importance)
   df_integrated <- df_integrated %>%

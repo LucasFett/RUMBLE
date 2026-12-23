@@ -503,3 +503,205 @@ evaluateShapRankStability <- function(shap_raw_train, shap_raw_test, top_n = 20L
 
   return(rank_stability)
 }
+
+#' Average repeated SHAP draws
+#'
+#' \code{DALEX::predict_parts()} returns one row per feature ordering in addition
+#' to their average, so each observation appears several times. This reduces the
+#' table to one contribution per model, fold, observation and taxon.
+#' @noRd
+.averageShapDraws <- function(shap_raw) {
+  shap_raw %>%
+    dplyr::group_by(model, fold, observation_id, variable) %>%
+    dplyr::summarize(
+      contribution = mean(contribution, na.rm = TRUE),
+      feature_value = dplyr::first(feature_value),
+      .groups = "drop"
+    )
+}
+
+#' Compare the Stability of the Consensus with That of Each Model
+#'
+#' Ranks the taxa separately in each outer fold, for the weighted consensus and
+#' for every model, and measures how well the rankings of different folds agree.
+#' It answers whether combining models gives a more reproducible list than
+#' relying on a single one.
+#'
+#' Within each fold, the consensus follows the same steps as the main pipeline:
+#' absolute SHAP values are rescaled to 0-1 inside each model and averaged with
+#' the performance-based weights. The rescaling uses only the fold at hand, so
+#' that the rankings being compared do not share information.
+#'
+#' Outer training sets overlap, so the agreement is higher than it would be
+#' between independent cohorts. The comparison between rows remains valid
+#' because every row is computed on the same folds.
+#'
+#' @param shap_raw Data.frame of raw SHAP values with columns \code{model},
+#'   \code{fold}, \code{observation_id}, \code{variable}, \code{contribution}
+#'   and \code{feature_value}, as in \code{importance$shap_raw_test}.
+#' @param model_weights Named numeric vector with the consensus weight of each
+#'   model. Equal weights are used when \code{NULL}.
+#' @param top_n Integer. Size of the top list compared with the Jaccard index.
+#' @return A data.frame with one row per ranking (\code{"Consensus"} first) and
+#'   the mean, across pairs of folds, of the Spearman correlation
+#'   (\code{mean_spearman}) and of the top-list Jaccard index
+#'   (\code{mean_jaccard_top_n}). \code{NULL} when there are fewer than two
+#'   models or two folds.
+#' @export
+evaluateConsensusStability <- function(shap_raw, model_weights = NULL, top_n = 20L) {
+  models <- unique(shap_raw$model)
+  if (length(models) < 2L || length(unique(shap_raw$fold)) < 2L) return(NULL)
+
+  if (is.null(model_weights)) {
+    model_weights <- stats::setNames(rep(1, length(models)), models)
+  }
+  missing_weights <- setdiff(models, names(model_weights))
+  if (length(missing_weights) > 0L) {
+    stop("'model_weights' has no entry for: ", paste(missing_weights, collapse = ", "), ".")
+  }
+
+  importance <- .averageShapDraws(shap_raw) %>%
+    dplyr::mutate(contribution = abs(contribution))
+
+  consensus <- importance %>%
+    dplyr::group_by(model, fold) %>%
+    dplyr::mutate(contribution = (contribution - min(contribution)) /
+                    (max(contribution) - min(contribution) + 1e-9)) %>%
+    dplyr::ungroup() %>%
+    dplyr::mutate(weight = unname(model_weights[model])) %>%
+    dplyr::group_by(fold, variable) %>%
+    dplyr::summarize(contribution = stats::weighted.mean(contribution, w = weight),
+                     .groups = "drop") %>%
+    dplyr::mutate(model = "Consensus")
+
+  .calculateShapConsistency(dplyr::bind_rows(consensus, importance), top_n = top_n) %>%
+    dplyr::rename(mean_jaccard_top_n = mean_jaccard_top20) %>%
+    dplyr::mutate(top_n = top_n)
+}
+
+#' Describe Linear and Non-Linear SHAP Signatures
+#'
+#' For each model and taxon, measures how much of the relationship between
+#' abundance and SHAP value a straight line explains, and how much is gained by
+#' allowing a different level in each abundance quartile. The second fit captures
+#' thresholds, plateaus and reversals. Fits are made within each outer fold,
+#' because each fold has its own model, and then averaged.
+#'
+#' The gain describes the shape of the learned relationship for one taxon at a
+#' time. It does not measure interactions between taxa, and it does not by itself
+#' show that the underlying biological relationship is non-linear. Elastic Net is
+#' additive on the logit scale, so on the probability scale used here its fit is
+#' close to, but not exactly, a straight line; its values are the natural
+#' reference for the other models. Tree-based models approximate any
+#' relationship with steps, so some gain is expected from them even when the
+#' relationship in the data is linear.
+#'
+#' @inheritParams evaluateConsensusStability
+#' @param top_n Integer. A taxon counts as selected in a fold when it is among
+#'   the \code{top_n} taxa with the largest mean absolute SHAP value. Only taxa
+#'   selected at least once are reported.
+#' @param linear_models Character vector with the models regarded as linear.
+#' @return A list with two data.frames:
+#' \itemize{
+#'   \item \code{by_model}: per model and taxon, \code{selection_frequency}
+#'     (fraction of folds), \code{mean_abs_shap}, \code{r2_linear},
+#'     \code{r2_flexible} (both adjusted R-squared) and \code{nonlinear_gain},
+#'     their difference. Fits need at least 12 samples and a SHAP value that
+#'     varies in the fold; \code{n_folds_fitted} counts the folds used.
+#'   \item \code{by_taxon}: selection frequency in the linear and in the
+#'     non-linear models, and \code{profile}: \code{"shared"},
+#'     \code{"linear only"} or \code{"non-linear only"}. The profile is
+#'     \code{NA} when one of the two groups has no model.
+#' }
+#' @export
+evaluateShapLinearity <- function(shap_raw, top_n = 20L, linear_models = "ENET") {
+  shap <- .averageShapDraws(shap_raw)
+
+  per_fold <- shap %>%
+    dplyr::group_by(model, fold, variable) %>%
+    dplyr::summarize(mean_abs_shap = mean(abs(contribution)), .groups = "drop") %>%
+    dplyr::group_by(model, fold) %>%
+    dplyr::mutate(selected = mean_abs_shap > 0 &
+                    rank(-mean_abs_shap, ties.method = "first") <= top_n) %>%
+    dplyr::ungroup()
+
+  # A taxon can be absent from a fold (prevalence filter); that fold still counts
+  folds_per_model <- per_fold %>%
+    dplyr::group_by(model) %>%
+    dplyr::summarize(n_folds = dplyr::n_distinct(fold), .groups = "drop")
+
+  reported <- unique(per_fold$variable[per_fold$selected])
+
+  fits <- shap %>%
+    dplyr::filter(variable %in% reported) %>%
+    dplyr::group_by(model, fold, variable) %>%
+    dplyr::summarize(fit = list(.shapShapeFit(feature_value, contribution)), .groups = "drop") %>%
+    tidyr::unnest(fit) %>%
+    dplyr::group_by(model, variable) %>%
+    dplyr::summarize(
+      n_folds_fitted = sum(!is.na(r2_linear)),
+      r2_linear = .meanOrNA(r2_linear),
+      r2_flexible = .meanOrNA(r2_flexible),
+      .groups = "drop"
+    )
+
+  by_model <- per_fold %>%
+    dplyr::filter(variable %in% reported) %>%
+    dplyr::group_by(model, variable) %>%
+    dplyr::summarize(n_selected = sum(selected), mean_abs_shap = mean(mean_abs_shap),
+                     .groups = "drop") %>%
+    dplyr::left_join(folds_per_model, by = "model") %>%
+    dplyr::left_join(fits, by = c("model", "variable")) %>%
+    dplyr::mutate(selection_frequency = n_selected / n_folds,
+                  nonlinear_gain = r2_flexible - r2_linear) %>%
+    dplyr::select(model, variable, selection_frequency, mean_abs_shap, r2_linear,
+                  r2_flexible, nonlinear_gain, n_folds_fitted) %>%
+    dplyr::arrange(model, dplyr::desc(mean_abs_shap))
+
+  # Frequency over all model x fold evaluations of the group
+  models <- folds_per_model$model
+  group_frequency <- function(group) {
+    evaluations <- sum(folds_per_model$n_folds[models %in% group])
+    vapply(reported, function(taxon) {
+      if (evaluations == 0) return(NA_real_)
+      sum(per_fold$selected[per_fold$variable == taxon & per_fold$model %in% group]) / evaluations
+    }, numeric(1), USE.NAMES = FALSE)
+  }
+
+  by_taxon <- data.frame(
+    variable = reported,
+    linear_frequency = group_frequency(intersect(models, linear_models)),
+    nonlinear_frequency = group_frequency(setdiff(models, linear_models)),
+    stringsAsFactors = FALSE
+  ) %>%
+    dplyr::mutate(profile = dplyr::case_when(
+      is.na(linear_frequency) | is.na(nonlinear_frequency) ~ NA_character_,
+      linear_frequency > 0 & nonlinear_frequency > 0 ~ "shared",
+      linear_frequency > 0 ~ "linear only",
+      TRUE ~ "non-linear only"
+    )) %>%
+    dplyr::arrange(profile, dplyr::desc(linear_frequency + nonlinear_frequency))
+
+  list(by_model = as.data.frame(by_model), by_taxon = by_taxon)
+}
+
+#' Adjusted R-squared of a straight line, with and without quartile levels
+#' @noRd
+.shapShapeFit <- function(x, y) {
+  empty <- data.frame(r2_linear = NA_real_, r2_flexible = NA_real_)
+  ok <- is.finite(x) & is.finite(y)
+  x <- x[ok]
+  y <- y[ok]
+  if (length(x) < 12L || stats::sd(x) == 0 || stats::sd(y) < 1e-12) return(empty)
+
+  adj_r2 <- function(...) {
+    suppressWarnings(summary(stats::lm(...))$adj.r.squared)
+  }
+  quartile <- cut(rank(x, ties.method = "average"), breaks = 4)
+  linear <- adj_r2(y ~ x)
+  flexible <- if (length(unique(quartile)) > 1L) adj_r2(y ~ x + quartile) else linear
+  data.frame(r2_linear = linear, r2_flexible = flexible)
+}
+
+#' @noRd
+.meanOrNA <- function(x) if (all(is.na(x))) NA_real_ else mean(x, na.rm = TRUE)

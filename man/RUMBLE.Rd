@@ -220,6 +220,16 @@ interpretability after applying \code{metric_cutoffs}.
 \item \code{da_results}: Data.frame with differential abundance results.
 \item \code{model_consistency}: Inter-model agreement metrics.
 \item \code{shap_consistency}: Inter-fold SHAP stability metrics.
+\item \code{consensus_stability}: Fold-to-fold agreement of the consensus
+ranking next to that of each model (see
+\code{\link{evaluateConsensusStability}}). \code{NULL} when fewer than two
+models or two folds are available.
+\item \code{shap_linearity}: List with \code{by_model} and \code{by_taxon}
+tables describing linear and non-linear signatures (see
+\code{\link{evaluateShapLinearity}}).
+\item \code{metrics_per_fold}: Metrics of each model in each outer fold.
+MCC is undefined when a model predicts a single class; it is then
+reported as 0 and flagged in the \code{undefined} column.
 \item \code{feature_frequency}: Feature selection frequency across folds.
 \item \code{hyperparameter_stability}: Hyperparameter variance summary.
 \item \code{tuning_failures}: Data.frame logging every model/fold

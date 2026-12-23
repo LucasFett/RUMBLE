@@ -156,6 +156,16 @@
 #'     \item \code{da_results}: Data.frame with differential abundance results.
 #'     \item \code{model_consistency}: Inter-model agreement metrics.
 #'     \item \code{shap_consistency}: Inter-fold SHAP stability metrics.
+#'     \item \code{consensus_stability}: Fold-to-fold agreement of the consensus
+#'       ranking next to that of each model (see
+#'       \code{\link{evaluateConsensusStability}}). \code{NULL} when fewer than two
+#'       models or two folds are available.
+#'     \item \code{shap_linearity}: List with \code{by_model} and \code{by_taxon}
+#'       tables describing linear and non-linear signatures (see
+#'       \code{\link{evaluateShapLinearity}}).
+#'     \item \code{metrics_per_fold}: Metrics of each model in each outer fold.
+#'       MCC is undefined when a model predicts a single class; it is then
+#'       reported as 0 and flagged in the \code{undefined} column.
 #'     \item \code{feature_frequency}: Feature selection frequency across folds.
 #'     \item \code{hyperparameter_stability}: Hyperparameter variance summary.
 #'     \item \code{tuning_failures}: Data.frame logging every model/fold
@@ -583,6 +593,7 @@ RUMBLE <- function(input,
         dplyr::mutate(model = model_name, fold = res$fold_id)
     })
   })
+  all_metrics <- .zeroUndefinedMcc(all_metrics)
 
   # -------------------------------------------------------------------------
   # Per-model, per-fold tuning outcome (including complete failures). This
@@ -1055,6 +1066,18 @@ RUMBLE <- function(input,
     data.frame(model = character(0), mean_spearman = numeric(0), mean_jaccard_top20 = numeric(0))
   }
 
+  # Is the consensus ranking more reproducible across folds than each model's
+  # own ranking? And is each taxon's effect carried by the linear model, by the
+  # non-linear ones, or by both?
+  consensus_stability <- NULL
+  shap_linearity <- NULL
+  if (nrow(primary_shap) > 0 && all(c("model", "fold") %in% colnames(primary_shap))) {
+    consensus_stability <- evaluateConsensusStability(
+      primary_shap, model_weights = global_weights, top_n = top_n
+    )
+    shap_linearity <- evaluateShapLinearity(primary_shap, top_n = top_n)
+  }
+
   # C. CONSOLIDATE MODELS FOR PLOTTING (Out-of-Fold)
   final_models_consolidated <- purrr::map(
     stats::setNames(unique(all_metrics$model), unique(all_metrics$model)),
@@ -1256,8 +1279,15 @@ RUMBLE <- function(input,
     metrics_summary_table <- dplyr::bind_rows(metrics_summary_table, na_rows)
   }
 
+  # Folds in which MCC was defined, i.e. the model predicted both classes
+  mcc_counts <- all_metrics %>%
+    dplyr::filter(.metric == "mcc") %>%
+    dplyr::group_by(model) %>%
+    dplyr::summarize(n_folds_mcc_defined = sum(!undefined), .groups = "drop")
+
   metrics_summary_table <- metrics_summary_table %>%
-    dplyr::left_join(fold_counts, by = "model")
+    dplyr::left_join(fold_counts, by = "model") %>%
+    dplyr::left_join(mcc_counts, by = "model")
 
   ## ==================================================================
   ## Export Files
@@ -1408,6 +1438,13 @@ RUMBLE <- function(input,
     if (nrow(shap_consistency) > 0) {
       readr::write_tsv(shap_consistency, paste0(prefix, "_shap_stability_across_folds.tsv"))
     }
+    if (!is.null(consensus_stability)) {
+      readr::write_tsv(consensus_stability, paste0(prefix, "_consensus_stability.tsv"))
+    }
+    if (!is.null(shap_linearity)) {
+      readr::write_tsv(shap_linearity$by_model, paste0(prefix, "_shap_linearity_by_model.tsv"))
+      readr::write_tsv(shap_linearity$by_taxon, paste0(prefix, "_shap_linearity_by_taxon.tsv"))
+    }
     if (!is.null(model_consistency)) {
       readr::write_tsv(model_consistency, paste0(prefix, "_inter_model_consistency.tsv"))
     }
@@ -1537,6 +1574,8 @@ RUMBLE <- function(input,
     da_results          = da_results,
     integrated_table    = integrated_table_consensus,
     shap_consistency    = shap_consistency,
+    consensus_stability = consensus_stability,
+    shap_linearity      = shap_linearity,
     feature_frequency   = feature_frequency,
     hyperparameter_stability = hyperparameter_stability,
     metrics_per_fold    = all_metrics,
@@ -1547,6 +1586,23 @@ RUMBLE <- function(input,
 ## ==================================================================
 ## Internal Helper Functions
 ## ==================================================================
+
+#' Count undefined MCC as zero
+#'
+#' MCC is undefined (NA) when a model predicts a single class. Dropping those
+#' folds from the average would reward the model for its worst folds, inflating
+#' both the \code{metric_cutoffs} filter and the consensus weights. Zero is the
+#' value of a predictor with no association with the outcome.
+#'
+#' @param metrics Data.frame with \code{.metric} and \code{.estimate}.
+#' @return \code{metrics} with a logical \code{undefined} column.
+#' @noRd
+.zeroUndefinedMcc <- function(metrics) {
+  if (nrow(metrics) == 0) return(metrics)
+  metrics$undefined <- metrics$.metric == "mcc" & is.na(metrics$.estimate)
+  metrics$.estimate[metrics$undefined] <- 0
+  metrics
+}
 
 # REMOVED: .compute_direction (replaced by .compute_direction_internal in explain_functions.R)
 

@@ -636,3 +636,115 @@ test_that("new switches reject invalid values", {
   expect_error(run_toy(compute_train_shap = "yes"), "'compute_train_shap' must be TRUE or FALSE")
   expect_error(run_toy(rf_tuning = "tiny"), "should be one of")
 })
+
+
+# --- undefined MCC, consensus stability, linearity, direction agreement -------
+
+test_that("undefined MCC counts as zero and is flagged", {
+  m <- data.frame(.metric = c("mcc", "mcc", "f_meas"), .estimate = c(NA, 0.6, NA))
+  fixed <- .zeroUndefinedMcc(m)
+  expect_equal(fixed$.estimate, c(0, 0.6, NA))
+  expect_equal(fixed$undefined, c(TRUE, FALSE, FALSE))
+
+  # yardstick does return NA for a single predicted class
+  truth <- factor(c("a", "a", "b", "b"))
+  expect_true(is.na(suppressWarnings(
+    yardstick::mcc_vec(truth, factor(rep("a", 4), levels = c("a", "b")))
+  )))
+})
+
+fake_shap <- function(importance_by_fold, model, n_obs = 4) {
+  do.call(rbind, lapply(seq_along(importance_by_fold), function(f) {
+    v <- importance_by_fold[[f]]
+    expand <- expand.grid(observation_id = seq_len(n_obs), variable = names(v),
+                          stringsAsFactors = FALSE)
+    data.frame(expand, model = model, fold = f, feature_value = expand$observation_id,
+               contribution = v[expand$variable] * c(-1, 1))
+  }))
+}
+
+test_that("evaluateConsensusStability() compares consensus and single models", {
+  taxa <- paste0("T", 1:6)
+  same <- stats::setNames(6:1, taxa)
+  stable <- fake_shap(list(same, same, same), "RF")
+  unstable <- fake_shap(list(same, stats::setNames(1:6, taxa), same), "XGB")
+  shap <- rbind(stable, unstable)
+
+  only_rf <- evaluateConsensusStability(shap, c(RF = 1, XGB = 0), top_n = 2)
+  expect_equal(only_rf$model[1], "Consensus")
+  expect_equal(only_rf$mean_spearman[only_rf$model == "RF"], 1)
+  # XGB folds 1-2 and 2-3 are reversed (-1), folds 1-3 identical (+1)
+  expect_equal(only_rf$mean_spearman[only_rf$model == "XGB"], -1 / 3)
+  expect_equal(only_rf$mean_jaccard_top_n[only_rf$model == "XGB"], 1 / 3)
+  # With all the weight on RF, the consensus is RF
+  expect_equal(only_rf$mean_spearman[1], 1)
+  only_xgb <- evaluateConsensusStability(shap, c(RF = 0, XGB = 1), top_n = 2)
+  expect_equal(only_xgb$mean_spearman[1], -1 / 3)
+
+  expect_null(evaluateConsensusStability(stable))
+  expect_error(evaluateConsensusStability(shap, c(RF = 1)), "no entry for: XGB")
+})
+
+test_that("evaluateShapLinearity() separates straight lines from thresholds", {
+  withr::local_seed(3)
+  make <- function(model, taxon, f) {
+    do.call(rbind, lapply(1:2, function(fold) {
+      x <- rnorm(60)
+      data.frame(model = model, fold = fold, observation_id = 1:60, variable = taxon,
+                 feature_value = x, contribution = f(x) + rnorm(60, sd = 0.01))
+    }))
+  }
+  unused <- make("ENET", "step", identity)
+  unused$contribution <- 0
+  shap <- rbind(
+    make("ENET", "line", function(x) 0.3 * x), unused,
+    make("RF", "line", function(x) 0.3 * x),
+    make("RF", "step", function(x) ifelse(x > median(x), 0.5, -0.5))
+  )
+  res <- evaluateShapLinearity(shap, top_n = 2)
+  get <- function(model, taxon) res$by_model[res$by_model$model == model & res$by_model$variable == taxon, ]
+
+  expect_gt(get("RF", "line")$r2_linear, 0.99)
+  expect_lt(abs(get("RF", "line")$nonlinear_gain), 0.01)
+  expect_gt(get("RF", "step")$nonlinear_gain, 0.2)
+  # A taxon the linear model ignores is neither selected nor fitted
+  expect_equal(get("ENET", "step")$selection_frequency, 0)
+  expect_true(is.na(get("ENET", "step")$r2_linear))
+
+  profile <- stats::setNames(res$by_taxon$profile, res$by_taxon$variable)
+  expect_equal(profile[["line"]], "shared")
+  expect_equal(profile[["step"]], "non-linear only")
+
+  # Without a linear model there is nothing to contrast
+  expect_true(all(is.na(evaluateShapLinearity(shap[shap$model == "RF", ])$by_taxon$profile)))
+
+  # Repeated draws of the same observation are averaged, not treated as samples
+  expect_equal(evaluateShapLinearity(rbind(shap, shap), top_n = 2), res)
+})
+
+test_that("integrated table flags opposite directions", {
+  counts <- matrix(1:16, nrow = 4, dimnames = list(paste0("S", 1:4), paste0("T", 1:4)))
+  tab <- getIntegratedBiomarkerTable(
+    filtered_counts = counts, metadata = data.frame(g = c("C", "C", "D", "D")),
+    global_importance = data.frame(variable = paste0("T", 1:4), mean_abs_contribution = 4:1,
+                                   SHAP_Rho = c(0.5, 0.5, -0.5, 0.5)),
+    target_var = "g", class_of_interest = "D", negative_class = "C",
+    da_results = data.frame(Taxon = paste0("T", 1:3), logFC = c(1, -1, 1),
+                            p_val = c(0.01, 0.01, 0.5), adj_p_val = c(0.02, 0.02, 0.6))
+  )
+  expect_equal(tab$Direction_Agreement, c("agree", "disagree (significant)", "disagree", NA))
+})
+
+test_that("RUMBLE() returns and exports the new tables", {
+  out_dir <- withr::local_tempdir()
+  res <- run_toy(models = c("RF", "ENET"), output_dir = out_dir, project_name = "toy")
+
+  expect_equal(res$consensus_stability$model[1], "Consensus")
+  expect_setequal(res$consensus_stability$model, c("Consensus", res$selected_models))
+  expect_named(res$shap_linearity, c("by_model", "by_taxon"))
+  expect_true("undefined" %in% colnames(res$metrics_per_fold))
+  expect_true(all(file.exists(file.path(out_dir, paste0("toy_", c(
+    "consensus_stability", "shap_linearity_by_model", "shap_linearity_by_taxon"), ".tsv")))))
+  exported <- readr::read_tsv(file.path(out_dir, "toy_model_metrics.tsv"), show_col_types = FALSE)
+  expect_true("n_folds_mcc_defined" %in% colnames(exported))
+})
