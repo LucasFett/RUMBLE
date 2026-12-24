@@ -56,6 +56,8 @@ if (SMOKE) {
 ## Log, marcadores, erros
 ## ------------------------------------------------------------------
 init_out <- function(out_dir, script_name) {
+  # O RUMBLE() troca o gerador; os sorteios dos scripts usam sempre o padrao do R
+  RNGkind("Mersenne-Twister", "Inversion", "Rejection")
   dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
   assign("OUT_DIR", out_dir, envir = .GlobalEnv)
   assign("SCRIPT_NAME", script_name, envir = .GlobalEnv)
@@ -136,25 +138,27 @@ prep_like_rumble <- function(otu, meta, outcome_var = "study_condition",
 ##   "within"            = prevalencia calculada SO no treino (= RUMBLE atual)
 ##   "global"            = prevalencia calculada em TODAS as amostras
 ##                         (vazamento do filtro de prevalencia)
+##   "within_supervised" = top-k taxons por Wilcoxon SO no treino (uso correto
+##                         do rotulo; referencia para medir a inflacao)
 ##   "global_supervised" = top-k taxons por Wilcoxon calculado em TODAS as
 ##                         amostras, usando o rotulo (vazamento supervisionado,
 ##                         controle positivo de vazamento)
 ## O CLR e' por amostra; o unico canal de vazamento no pre-processamento
 ## e' o conjunto de taxons escolhido.
 ## ------------------------------------------------------------------
-select_taxa <- function(counts, y, train_idx, mode = c("within", "global", "global_supervised"),
+select_taxa <- function(counts, y, train_idx, mode = c("within", "global", "within_supervised", "global_supervised"),
                         min_prevalence = CFG$min_prevalence,
                         min_abundance = CFG$min_abundance, k_supervised = 50L) {
   mode <- match.arg(mode)
   rel <- as.matrix(counts); d <- rowSums(rel); d[d == 0] <- 1
   rel <- sweep(rel, 1, d, "/")
-  idx <- if (mode == "within") train_idx else seq_len(nrow(rel))
+  idx <- if (startsWith(mode, "within")) train_idx else seq_len(nrow(rel))
   prev <- colMeans(rel[idx, , drop = FALSE] > min_abundance)
   keep <- names(prev)[prev >= min_prevalence]
-  if (mode == "global_supervised") {
+  if (endsWith(mode, "supervised")) {   # Wilcoxon nas mesmas amostras do filtro
     p <- vapply(keep, function(tx) {
-      x <- rel[, tx]
-      tryCatch(suppressWarnings(stats::wilcox.test(x ~ y)$p.value), error = function(e) 1)
+      x <- rel[idx, tx]; g <- y[idx]
+      tryCatch(suppressWarnings(stats::wilcox.test(x ~ g)$p.value), error = function(e) 1)
     }, numeric(1))
     p[is.na(p)] <- 1
     keep <- names(sort(p))[seq_len(min(k_supervised, length(p)))]
@@ -305,7 +309,7 @@ project_time <- function(t_first, n_total, label = "") {
 ## SIAMCAT em uma dobra externa (scripts 03 e 07). Requer library(SIAMCAT).
 ## ------------------------------------------------------------------
 siamcat_fold <- function(rel, y, taxa, tr, te, method, seed, n_inner = 5L,
-                         norm = c("log.std", "log.clr")) {
+                         norm = c("log.std", "log.clr"), norm_global = FALSE) {
   norm <- match.arg(norm)
   # Segue a vinheta oficial "SIAMCAT holdout" (bioconductor.org). Correcoes da
   # primeira versao deste arquivo, que falhou no SMOKE de 29/11:
@@ -337,10 +341,20 @@ siamcat_fold <- function(rel, y, taxa, tr, te, method, seed, n_inner = 5L,
   # feita fora (mesma regra do RUMBLE na dobra), entao o filtro aqui so tira
   # taxons com abundancia zero em todo o treino.
   sc_tr <- filter.features(sc_tr, filter.method = "abundance", cutoff = 0, verbose = 0)
-  sc_tr <- normalize.features(sc_tr, norm.method = norm,
-                              norm.param = c(list(log.n0 = 1e-06),
-                                             if (norm == "log.std") list(sd.min.q = 0.1)),
-                              verbose = 0)
+  normalizar <- function(sc) {
+    normalize.features(sc, norm.method = norm,
+                       norm.param = c(list(log.n0 = 1e-06),
+                                      if (norm == "log.std") list(sd.min.q = 0.1)),
+                       verbose = 0)
+  }
+  if (norm_global) {
+    # Sem protecao: media e desvio calculados com treino e teste juntos
+    sc_all <- filter.features(mk(c(tr, te)), filter.method = "abundance", cutoff = 0, verbose = 0)
+    sc_tr <- normalize.features(sc_tr, norm.param = norm_params(normalizar(sc_all)),
+                                feature.type = "original", verbose = 0)
+  } else {
+    sc_tr <- normalizar(sc_tr)
+  }
   set.seed(seed)
   sc_tr <- create.data.split(sc_tr, num.folds = n_inner, num.resample = 1, verbose = 0)
   sc_tr <- train.model(sc_tr, method = method, verbose = 0)
@@ -358,90 +372,253 @@ siamcat_fold <- function(rel, y, taxa, tr, te, method, seed, n_inner = 5L,
 }
 
 ## ------------------------------------------------------------------
-## Variantes do RUMBLE em uma particao treino/teste (scripts 07 e 08).
-## runs: lista de list(config, models, rf_tuning, trees, transform, balance).
-## Cada item e' um tuning, avaliado como modelo unico e como ensemble interno.
-## siamcat: normalizacoes com que o SIAMCAT (RF e ENET) roda nos mesmos taxons.
-## "log.std" e' a usada no script 03; "log.clr" isola o efeito da transformacao.
+## Execucao em paralelo (scripts 04, 07, 08, 09)
+##
+## Um unico conjunto de processos fica aberto durante toda a fila, e cada
+## tarefa (um ajuste do RUMBLE ou do SIAMCAT) usa um nucleo. Antes, cada ajuste
+## abria e fechava N_CORES processos, e isso tomava mais tempo que a conta.
+## A semente e' fixada dentro da tarefa: o resultado nao depende do numero de
+## nucleos nem da ordem.
 ## ------------------------------------------------------------------
-variante <- function(config, models, rf_tuning = "wide", trees = CFG$rf_trees,
-                     transform = "clr", balance = CFG$class_balance_method) {
-  list(config = config, models = models, rf_tuning = rf_tuning, trees = trees,
-       transform = transform, balance = balance)
+fechar_cluster <- function() {
+  cl <- get0("CLUSTER", envir = .GlobalEnv)
+  if (!is.null(cl)) try(parallel::stopCluster(cl), silent = TRUE)
+  assign("CLUSTER", NULL, envir = .GlobalEnv)
+}
+abrir_cluster <- function(siamcat = TRUE) {
+  fechar_cluster()
+  cl <- parallel::makePSOCKcluster(N_CORES)
+  assign("CLUSTER", cl, envir = .GlobalEnv)
+  parallel::clusterCall(cl, function(dir, smoke, libs, siamcat) {
+    .libPaths(libs); setwd(dir)
+    Sys.setenv(OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1", MKL_NUM_THREADS = "1")
+    assign("SMOKE", smoke, envir = .GlobalEnv); assign("N_CORES", 1L, envir = .GlobalEnv)
+    sys.source("00_helpers.R", envir = .GlobalEnv)
+    if (siamcat) suppressPackageStartupMessages(library(SIAMCAT))
+    NULL
+  }, getwd(), SMOKE, .libPaths(), siamcat)
+  invisible(cl)
+}
+enviar_dados <- function(pp) {
+  # .GlobalEnv de cada processo; evita mandar a tabela junto com cada tarefa
+  parallel::clusterCall(get("CLUSTER", envir = .GlobalEnv),
+                        function(x) { assign("PP", x, envir = .GlobalEnv); NULL }, pp)
+  invisible()
+}
+em_paralelo <- function(tarefas, f) {
+  environment(f) <- .GlobalEnv
+  parallel::clusterApplyLB(get("CLUSTER", envir = .GlobalEnv), tarefas, f)
 }
 
-eval_variantes <- function(pp, tr, te, seed, fold_id, prev, runs, siamcat = "log.std") {
-  Y <- "study_condition"
-  taxa <- select_taxa(pp$counts, pp$y, tr, mode = "within", min_prevalence = prev)
-  df <- as.data.frame(pp$rel[, taxa, drop = FALSE]); df[[Y]] <- pp$y
-  depths <- rowSums(pp$counts)
-  mets <- list(); hps <- list()
-  for (run in runs) {
+## Tarefas. ids: data.frame de uma linha com as colunas que identificam a
+## tarefa nas saidas. y: rotulos (reais ou permutados).
+variante <- function(config, models, rf_tuning = "wide", trees = CFG$rf_trees,
+                     transform = "clr", balance = CFG$class_balance_method,
+                     pseudocount = CFG$pseudocount) {
+  list(config = config, models = models, rf_tuning = rf_tuning, trees = trees,
+       transform = transform, balance = balance, pseudocount = pseudocount)
+}
+tarefa_rumble <- function(ids, y, tr, te, seed, taxa, run, tipos = c("unico", "ensemble")) {
+  list(pacote = "RUMBLE", ids = ids, y = y, tr = tr, te = te, seed = seed, taxa = taxa,
+       run = run, tipos = tipos)
+}
+tarefa_siamcat <- function(ids, y, tr, te, seed, taxa, model, norm, norm_global = FALSE) {
+  list(pacote = "SIAMCAT", ids = ids, y = y, tr = tr, te = te, seed = seed, taxa = taxa,
+       model = model, norm = norm, norm_global = norm_global)
+}
+
+f1_pos <- function(prob, y_pos, thr = 0.5) {
+  pred <- prob > thr
+  if (sum(y_pos) + sum(pred) == 0) return(NA_real_)
+  2 * sum(pred & y_pos) / (sum(y_pos) + sum(pred))
+}
+
+executar_tarefa <- function(j) {
+  RNGkind("Mersenne-Twister", "Inversion", "Rejection")
+  rotulo <- paste(c(j$pacote, vapply(j$ids, as.character, "")), collapse = " ")
+  tryCatch({
+    if (j$pacote == "SIAMCAT") {
+      out <- siamcat_fold(PP$rel, j$y, j$taxa, j$tr, j$te,
+                          c(RF = "randomForest", ENET = "enet")[[j$model]],
+                          seed = j$seed, norm = j$norm, norm_global = j$norm_global)
+      mm <- mcc_bal(out$prob, out$truth)
+      info <- data.frame(j$ids, transform = j$norm, balance = "none", model = j$model,
+                         config = "SIAMCAT", tipo = "SIAMCAT", row.names = NULL)
+      return(list(
+        metrics = data.frame(info, metric = c("roc_auc", "mcc", "bal_accuracy", "f_meas"),
+                             estimate = c(auc_rank(out$prob, out$truth), mm[["mcc"]],
+                                          mm[["bal_accuracy"]], f1_pos(out$prob, out$truth))),
+        preds = data.frame(info, sample_id = out$ids, y_pos = out$truth, prob = out$prob)))
+    }
+
+    Y <- "study_condition"; run <- j$run
+    df <- as.data.frame(PP$rel[, j$taxa, drop = FALSE]); df[[Y]] <- j$y
+    depths <- rowSums(PP$counts)
     tf <- function(idx) .rb(".transformTaxa")(df[idx, , drop = FALSE], Y, transform = run$transform,
-                                              pseudocount = CFG$pseudocount, depths = depths[idx])
-    train_df <- tf(tr); test_df <- tf(te)
-    set.seed(seed)
+                                              pseudocount = run$pseudocount, depths = depths[idx])
+    train_df <- tf(j$tr); test_df <- tf(j$te)
+    set.seed(j$seed)
     rec <- .rb(".buildRecipe")(train_df, Y, class_balance_method = run$balance,
-                               seed = seed, correlation_threshold = NULL)
-    wfs <- .rb(".buildWorkflows")(rec, xgb_trees = CFG$xgb_trees, rf_trees = run$trees, seed = seed)
+                               seed = j$seed, correlation_threshold = NULL)
+    wfs <- .rb(".buildWorkflows")(rec, xgb_trees = CFG$xgb_trees, rf_trees = run$trees, seed = j$seed)
     tuned <- .rb(".tuneModels")(wfs[names(wfs) %in% run$models], train_df, Y,
                                 grid_size = CFG$grid_size, cv_folds = CFG$cv_folds,
-                                n_cores = N_CORES, seed = seed, fold_id = fold_id,
-                                rf_tuning = run$rf_tuning)
-    info <- data.frame(transform = run$transform, balance = run$balance)
-    for (m in names(tuned)[vapply(tuned, is.null, logical(1))]) {
-      log_error(paste("dobra", fold_id, "semente", seed, run$config, run$transform, prev, m),
-                simpleError(attr(tuned, "tuning_failures")[[m]]$error))
-    }
-    for (tipo in c("unico", "ensemble")) {
+                                n_cores = 1L, seed = j$seed, rf_tuning = run$rf_tuning)
+    falhas <- names(tuned)[vapply(tuned, is.null, logical(1))]
+    res <- list(erros = if (length(falhas)) paste0(rotulo, " ", run$config, " ", run$transform, " ",
+                                                   falhas, ": tuning sem resultado"))
+    pos <- levels(j$y)[2]
+    for (tipo in j$tipos) {
       fin <- .rb(".evaluateModels")(tuned, train_df, test_df, Y, ensemble_inner = tipo == "ensemble")
       for (m in names(fin)) {
+        info <- data.frame(j$ids, transform = run$transform, balance = run$balance, model = m,
+                           config = if (m == "RF") run$config else "atual", tipo = tipo, row.names = NULL)
         mm <- fin[[m]]$metrics
-        mets[[length(mets) + 1]] <- data.frame(
-          info, model = m, config = if (m == "RF") run$config else "atual", tipo = tipo,
-          metric = mm$.metric, estimate = mm$.estimate)
+        res$metrics[[length(res$metrics) + 1]] <-
+          data.frame(info, metric = mm$.metric, estimate = mm$.estimate)
+        res$preds[[length(res$preds) + 1]] <-
+          data.frame(info, sample_id = rownames(test_df), y_pos = as.character(test_df[[Y]]) == pos,
+                     prob = fin[[m]]$predictions[[paste0(".pred_", pos)]])
       }
     }
     if (!is.null(tuned$RF)) {
-      hps[[length(hps) + 1]] <- data.frame(info, config = run$config, n_taxa = length(taxa),
-                                          mtry = tuned$RF$best_params$mtry,
-                                          min_n = tuned$RF$best_params$min_n)
+      res$hp <- data.frame(j$ids, transform = run$transform, balance = run$balance, config = run$config,
+                           n_taxa = length(j$taxa), mtry = tuned$RF$best_params$mtry,
+                           min_n = tuned$RF$best_params$min_n, row.names = NULL)
     }
-  }
-  for (norm in siamcat) for (m in c("RF", "ENET")) tryCatch({
-    out <- siamcat_fold(pp$rel, pp$y, taxa, tr, te, c(RF = "randomForest", ENET = "enet")[[m]],
-                        seed = seed, norm = norm)
-    mm <- mcc_bal(out$prob, out$truth)
-    mets[[length(mets) + 1]] <- data.frame(
-      transform = norm, balance = "none", model = m, config = "SIAMCAT", tipo = "SIAMCAT",
-      metric = c("roc_auc", "mcc", "bal_accuracy"),
-      estimate = c(auc_rank(out$prob, out$truth), mm[["mcc"]], mm[["bal_accuracy"]]))
-  }, error = function(e) log_error(paste("SIAMCAT", norm, m, "dobra", fold_id, "semente", seed, prev), e))
-  add <- function(x) dplyr::mutate(dplyr::bind_rows(x), prevalencia = prev, fold = fold_id)
-  list(metrics = add(mets), hp = add(hps))
+    res$metrics <- dplyr::bind_rows(res$metrics); res$preds <- dplyr::bind_rows(res$preds)
+    res
+  }, error = function(e) list(erros = paste0(rotulo, " -> ", conditionMessage(e)), falhou = TRUE))
 }
 
-## Le as metricas dos scripts 07/08; MCC indefinido conta como 0, como no pacote
-ler_variantes <- function(path) {
+## Roda as tarefas de uma unidade e grava. Uma tarefa que falha vai para o
+## arquivo de erros e nao derruba as outras; a unidade so' fica como feita se
+## alguma tarefa deu certo.
+rodar_unidade <- function(unit, tarefas) {
+  if (is_done(unit)) return(invisible(FALSE))
+  t0 <- Sys.time()
+  log_msg(unit, ": iniciando ", length(tarefas), " tarefas em ", N_CORES, " nucleos")
+  tryCatch({
+    res <- em_paralelo(tarefas, function(j) executar_tarefa(j))
+    erros <- unlist(lapply(res, `[[`, "erros"))
+    sem_ajuste <- grepl("tuning sem resultado$", erros)
+    for (e in erros[!sem_ajuste]) log_error(unit, simpleError(e))
+    if (any(sem_ajuste)) {
+      # tipico do XGB em amostra minuscula (SMOKE); os detalhes ficam no arquivo
+      cat(paste0(unit, " -> ", erros[sem_ajuste]), sep = "\n",
+          file = file.path(OUT_DIR, paste0("erros_", SCRIPT_NAME, ".txt")), append = TRUE)
+      log_msg(unit, ": ", sum(sem_ajuste), " ajustes sem resultado",
+              if (SMOKE) " (esperado no SMOKE)" else " (ver o arquivo de erros)")
+    }
+    falhas <- sum(vapply(res, function(r) isTRUE(r$falhou), logical(1)))
+    if (falhas == length(res)) stop("todas as ", falhas, " tarefas falharam")
+    for (nm in c("metrics", "preds", "hp")) {
+      append_tsv(dplyr::bind_rows(lapply(res, `[[`, nm)),
+                 file.path(OUT_DIR, c(metrics = "metricas.tsv", preds = "predicoes.tsv",
+                                      hp = "hiperparametros.tsv")[[nm]]))
+    }
+    mark_done(unit)
+    log_msg(unit, " concluido em ", format(Sys.time() - t0), " (", length(res), " tarefas, ", falhas, " falhas)")
+  }, error = function(e) {
+    log_error(unit, e)
+    # um processo que morre inutiliza o conjunto: abre outro
+    vivo <- tryCatch({ parallel::clusterCall(get("CLUSTER", envir = .GlobalEnv), function() 1); TRUE },
+                     error = function(e) FALSE)
+    if (!vivo) { abrir_cluster(); enviar_dados(get("PP", envir = .GlobalEnv)) }
+  })
+  invisible(TRUE)
+}
+
+## Coorte pronta para os scripts 07 e 09 (guardada tambem na sessao principal)
+preparar_coorte <- function(cn) {
+  dat <- load_cmd_study(OFFICIAL_COHORTS[[cn]])
+  if (SMOKE) {
+    set.seed(1); keep <- sort(sample(nrow(dat$otu), min(70, nrow(dat$otu))))
+    dat$otu <- dat$otu[keep, , drop = FALSE]; dat$meta <- dat$meta[keep, , drop = FALSE]
+  }
+  pp <- prep_like_rumble(dat$otu, dat$meta)
+  assign("PP", pp, envir = .GlobalEnv); enviar_dados(pp)
+  pp
+}
+dobras_externas <- function(pp, y, r) {
+  f <- .rb(".createOuterFolds")(data.frame(study_condition = y, row.names = rownames(pp$rel)),
+                                "study_condition", folds = CFG$outer_folds, seed = 100L + r)
+  lapply(f$splits, function(s) {
+    tr <- as.integer(s$in_id); list(tr = tr, te = setdiff(seq_len(nrow(pp$rel)), tr))
+  })
+}
+
+## ------------------------------------------------------------------
+## Consenso, nas duas formas de escalar o SHAP dentro de cada modelo:
+##   "pacote"  : escala cada valor individual (o maximo e' o maior |SHAP| de uma
+##               amostra) e depois tira a media. E' o que o RUMBLE() faz hoje.
+##   "equacao" : tira a media de |SHAP| por taxon e depois escala entre taxons. E'
+##               o que a equacao do artigo descreve.
+## sr: shap_raw_test; w: MCC por modelo (com piso 0,01).
+## ------------------------------------------------------------------
+consenso_shap <- function(sr, w, forma = c("pacote", "equacao")) {
+  forma <- match.arg(forma)
+  sr <- data.frame(model = sr$model, variable = sr$variable, imp = abs(sr$contribution))
+  if (forma == "equacao") {
+    sr <- sr %>% dplyr::group_by(model, variable) %>%
+      dplyr::summarise(imp = mean(imp, na.rm = TRUE), .groups = "drop")
+  }
+  sr %>% dplyr::group_by(model) %>%
+    dplyr::mutate(imp = (imp - min(imp)) / (max(imp) - min(imp) + 1e-9), peso = w[model]) %>%
+    dplyr::group_by(variable) %>%
+    dplyr::summarise(imp = if (forma == "pacote") stats::weighted.mean(imp, peso) else sum(imp * peso) / sum(w),
+                     .groups = "drop") %>%
+    dplyr::arrange(dplyr::desc(imp))
+}
+pesos_mcc <- function(metrics) {
+  m <- metrics[metrics$Metric == "mcc", ]; stats::setNames(pmax(m$Mean, 0.01), m$model)
+}
+
+## ------------------------------------------------------------------
+## Resumos
+## ------------------------------------------------------------------
+## MCC e F1 indefinidos (so' uma classe prevista) contam como 0, como no pacote
+ler_metricas <- function(path = file.path(OUT_DIR, "metricas.tsv")) {
   readr::read_tsv(path, show_col_types = FALSE) %>%
-    dplyr::filter(metric %in% c("roc_auc", "mcc", "bal_accuracy")) %>%
-    dplyr::mutate(estimate = ifelse(metric == "mcc" & is.na(estimate), 0, estimate))
+    dplyr::filter(metric %in% c("roc_auc", "mcc", "bal_accuracy", "f_meas")) %>%
+    dplyr::mutate(estimate = ifelse(metric %in% c("mcc", "f_meas") & is.na(estimate), 0, estimate))
+}
+## So' entram repeticoes com todas as dobras: um modelo que falhou em uma dobra
+## nao pode ter a media calculada sobre menos dobras que os outros.
+media_por_repeticao <- function(M, cols) {
+  M %>% dplyr::group_by(dplyr::across(dplyr::all_of(c(cols, "repeat_id")))) %>%
+    dplyr::summarise(n_dobras = sum(!is.na(estimate)), est = mean(estimate), .groups = "drop") %>%
+    dplyr::filter(n_dobras == CFG$outer_folds) %>% dplyr::select(-n_dobras)
+}
+resumir <- function(d, cols) {
+  d %>% dplyr::group_by(dplyr::across(dplyr::all_of(cols))) %>%
+    dplyr::summarise(n = dplyr::n(), media = mean(est), dp = stats::sd(est),
+                     minimo = min(est), maximo = max(est), .groups = "drop")
+}
+resumir_dif <- function(d, cols) {
+  d %>% dplyr::group_by(dplyr::across(dplyr::all_of(cols))) %>%
+    dplyr::summarise(n = dplyr::n(), dif_media = mean(dif), dif_mediana = stats::median(dif),
+                     dif_min = min(dif), dif_max = max(dif), n_positivas = sum(dif > 0), .groups = "drop")
 }
 VAR_COLS <- c("prevalencia", "transform", "balance", "model", "config", "tipo", "metric")
 eh_atual <- function(d) {
   d$config %in% c("wide500", "atual") & d$tipo == "unico" & d$prevalencia == 0.10 &
     d$transform == "clr" & d$balance == "downsample"
 }
-resumo_dif <- function(d, extra = NULL) {
-  d %>% dplyr::group_by(dplyr::across(dplyr::all_of(c(extra, VAR_COLS)))) %>%
-    dplyr::summarise(n = dplyr::n(), dif_media = mean(dif), dif_mediana = stats::median(dif),
-                     dif_min = min(dif), dif_max = max(dif), n_positivas = sum(dif > 0),
-                     .groups = "drop")
+checar <- function(pasta, novo, rotulo) {
+  ref <- file.path("resultados_fase_C", pasta, "metricas_por_dobra.tsv")
+  if (SMOKE || !file.exists(ref)) return(invisible())
+  chk <- readr::read_tsv(ref, show_col_types = FALSE) %>%
+    dplyr::mutate(model = sub("SIAMCAT_", "", model)) %>%
+    dplyr::select(cohort, labels, mode, model, fold, repeat_id, metric, ref = estimate) %>%
+    dplyr::filter(metric %in% c("roc_auc", "mcc", "bal_accuracy")) %>%
+    dplyr::mutate(ref = ifelse(metric == "mcc" & is.na(ref), 0, ref)) %>%
+    dplyr::inner_join(novo, by = c("cohort", "labels", "mode", "model", "fold", "repeat_id", "metric"))
+  dif <- abs(chk$ref - chk$estimate)
+  log_msg("Checagem contra o script ", rotulo, ": ", nrow(chk), " valores, maior diferenca = ",
+          signif(max(dif, na.rm = TRUE), 3), ", media = ", signif(mean(dif, na.rm = TRUE), 3), " (esperado: 0)")
 }
-checar <- function(ref_path, preparar_ref, novo, por, rotulo) {
-  if (SMOKE || !file.exists(ref_path)) return(invisible())
-  chk <- readr::read_tsv(ref_path, show_col_types = FALSE) %>% preparar_ref() %>%
-    dplyr::inner_join(novo, by = por)
-  log_msg("Checagem contra o script ", rotulo, ": ", nrow(chk), " valores, maior diferenca absoluta = ",
-          signif(max(abs(chk$ref - chk$estimate), na.rm = TRUE), 3), " (esperado: 0)")
+mostrar <- function(titulo, d) {
+  cat("\n", titulo, "\n", sep = "")
+  print(as.data.frame(dplyr::filter(d, metric == "roc_auc")), digits = 3)
 }
