@@ -21,6 +21,14 @@
 # horas) e com o modo de filtro de taxons configuravel.
 # ==============================================================================
 
+## Um nucleo por processo. O OpenMP (XGBoost) le esse limite quando o R abre: defini-lo
+## dentro de um processo ja' aberto nao tem efeito, e cada um dos 32 processos
+## abria dezenas de linhas de execucao (carga 392 em 64 nucleos, 25/12). Definido
+## aqui, na sessao principal, ele e' herdado pelos processos que ela abre depois.
+LIMITE_NUCLEOS <- c(OMP_NUM_THREADS = "1", OMP_THREAD_LIMIT = "1", OPENBLAS_NUM_THREADS = "1",
+                    MKL_NUM_THREADS = "1", R_RANGER_NUM_THREADS = "1")
+do.call(Sys.setenv, as.list(LIMITE_NUCLEOS))
+
 suppressPackageStartupMessages({
   library(dplyr)
   library(readr)
@@ -391,7 +399,8 @@ abrir_cluster <- function(siamcat = TRUE) {
   assign("CLUSTER", cl, envir = .GlobalEnv)
   parallel::clusterCall(cl, function(dir, smoke, libs, siamcat) {
     .libPaths(libs); setwd(dir)
-    Sys.setenv(OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1", MKL_NUM_THREADS = "1")
+    # se o limite nao chegou de fora, este processo sobrecarregaria o servidor
+    if (Sys.getenv("OMP_NUM_THREADS") != "1") stop("processo aberto sem o limite de nucleos")
     assign("SMOKE", smoke, envir = .GlobalEnv); assign("N_CORES", 1L, envir = .GlobalEnv)
     sys.source("00_helpers.R", envir = .GlobalEnv)
     if (siamcat) suppressPackageStartupMessages(library(SIAMCAT))

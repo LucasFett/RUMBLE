@@ -1,9 +1,8 @@
 # ==============================================================================
 # RUMBLE -- Fase C: fila completa
 # ==============================================================================
-# No Console, em sessao nova, com o diretorio nesta pasta:
-#   Sys.setenv(RUMBLE_CORES = "32")
-#   source("rodar_tudo.R")
+# No Terminal (nao no Console, que cai quando o RStudio reinicia):
+#   bash rodar.sh        (32 nucleos; para outro numero: bash rodar.sh 24)
 #
 # 1) SMOKE de todos os scripts. Se algum falhar, para antes da rodada longa.
 # 2) Rodada completa: 07 transformacao, 09 vazamento, 08 LOCO, 04 simulacao,

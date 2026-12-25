@@ -25,6 +25,7 @@ Os scripts da fila (`rodar_tudo.R`) foram testados em modo SMOKE. A fila repete 
 | 10 | `10_estudos_de_caso_log.R` | estudos de caso com `transform = "log_std"`, e a transferencia entre as coortes | cerca de um dia |
 | 11 | `11_consenso_repetido.R` | analise completa (com SHAP) repetida com 10 sementes: intervalos da frequencia de selecao, estabilidade do consenso contra cada modelo, transferencia repetida | horas |
 | 12 | `12_pseudocontagem_desbalanceamento.R` | pseudocontagem com novo treino; desbalanceamento em 10 subamostras | menos de 1-2 h |
+| -- | `rodar.sh` | abre a fila no Terminal, com o limite de nucleos: `bash rodar.sh` | -- |
 | -- | `rodar_tudo.R` | SMOKE de todos e depois a fila completa (07, 09, 08, 04, 12, 11, 10) | -- |
 
 Cada script: 1) `SMOKE <- TRUE` (minutos); 2) `SMOKE <- FALSE` com REPEATS=1 e veja a projecao no log; 3) rodada completa. Todos retomam de onde pararam (pasta `done/`). Erros por unidade vao para `erros_*.txt` e o script segue.
