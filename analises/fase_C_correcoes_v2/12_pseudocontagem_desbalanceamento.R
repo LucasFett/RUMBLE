@@ -19,6 +19,7 @@ if (!"transform" %in% names(formals(RUMBLE))) {
   stop("O RUMBLE instalado e' antigo. Instale o clone atual e reinicie o R.")
 }
 init_out(file.path("resultados_fase_C", paste0("12_pseudo_desbalanceamento", if (SMOKE) "_smoke")), "12")
+CFG$min_prevalence <- 0.05   # a mesma dos scripts 10 e 11 (decidida no LOCO)
 PSEUDOS <- c(1e-9, 1e-6, 1e-3, 0.5)
 REP_PSEUDO <- if (SMOKE) 1L else 5L
 REP_DESB <- if (SMOKE) 1L else 10L

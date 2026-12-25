@@ -11,7 +11,7 @@
 #
 # RF, XGB e ENET entram sempre, sem filtro de qualidade: sao os tres admitidos nos
 # estudos de caso, e assim a diferenca entre repeticoes nao vem da troca de
-# modelos. SHAP "fast" com 10 sorteios, so' no teste. CLR e log_std nas mesmas dobras.
+# modelos. Prevalencia minima de 5%, como no script 10. SHAP "fast" com 10 sorteios, so' no teste. CLR e log_std nas mesmas dobras.
 #
 # Saidas em resultados_fase_C/11_consenso_repetido/ (ou _smoke): metricas.tsv,
 # importancias.tsv (ranking de cada modelo e do consenso, por repeticao),
@@ -34,7 +34,7 @@ uma_repeticao <- function(t) {
     d <- DADOS[[t$cohort]]; alvo <- setdiff(names(DADOS), t$cohort)
     res <- RUMBLE(
       input = d$otu, metadata = d$meta, outcome_var = "study_condition", class_of_interest = "CRC",
-      project_name = "REP", min_prevalence = 0.10, outer_folds = 3, cv_folds = if (t$smoke) 3 else 5,
+      project_name = "REP", min_prevalence = 0.05, outer_folds = 3, cv_folds = if (t$smoke) 3 else 5,
       grid_size = if (t$smoke) 3 else 30, rf_trees = if (t$smoke) 100 else 500,
       xgb_trees = if (t$smoke) 100 else 1000, n_cores = 1L, top_n = TOP_N,
       shap_method = "fast", shap_reps = if (t$smoke) 1 else 10, compute_train_shap = FALSE,

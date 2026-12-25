@@ -1,15 +1,17 @@
 # ==============================================================================
-# RUMBLE -- Fase C, Script 10: estudos de caso com transform = "log_std"
+# RUMBLE -- Fase C, Script 10: estudos de caso com prevalencia minima de 5%
 # ==============================================================================
-# Repete os dois estudos de caso do artigo (script 01 da fase B) mudando apenas a
-# transformacao. Serve para ver quanto a assinatura depende dela e, se o LOCO
-# apontar log_std como padrao, ja' sao os resultados oficiais. Os de CLR nao
-# precisam ser refeitos: predicoes e SHAP nao mudaram com as correcoes do pacote,
-# e o F1 e' recalculado a partir das predicoes salvas.
+# ATENCAO ao nome: o arquivo e a pasta de saida terminam em "_log" porque o plano
+# era rodar com log_std. O LOCO (script 08, 25/12) decidiu outra coisa pela regra
+# fixada antes: sozinho, o log nao passou (RF melhorou em 3 de 8 coortes); a
+# prevalencia de 5% passou (6 de 8 em RF e em ENET). O nome foi mantido porque a
+# fila ja' estava rodando quando isto mudou.
+#
+# Repete os dois estudos de caso do artigo com CLR e min_prevalence = 0.05, que ja'
+# e' o padrao do pacote. O resto e' igual ao script 01 da fase B.
 #
 # As duas coortes rodam ao mesmo tempo, com metade dos nucleos cada. O SHAP e' o
-# do DALEX, em treino e teste, como no artigo: e' a parte mais longa da fila
-# (o script 01 levou 19 h na Zeller e 15 h na Wirbel).
+# do DALEX, em treino e teste, como no artigo: e' a parte mais longa da fila.
 # No fim, aplica os modelos de cada coorte na outra (Tabelas de transferencia).
 # Saidas em resultados_fase_C/10_estudos_de_caso_log/<coorte>/ e transferencia_*.tsv
 # ==============================================================================
@@ -29,12 +31,12 @@ um_estudo <- function(t) {
     set.seed(42)
     RUMBLE(
       input = dat$otu, metadata = dat$meta, outcome_var = "study_condition", class_of_interest = "CRC",
-      tax_level = NULL, project_name = paste0(t$cohort, "_CRC_LOGSTD_3Folds_lv5"),
-      min_prevalence = 0.10, outer_folds = 3, cv_folds = if (t$smoke) 2 else 5, n_cores = t$n_cores,
+      tax_level = NULL, project_name = paste0(t$cohort, "_CRC_PREV05_3Folds_lv5"),
+      min_prevalence = 0.05, outer_folds = 3, cv_folds = if (t$smoke) 2 else 5, n_cores = t$n_cores,
       grid_size = if (t$smoke) 3 else 30, shap_method = if (t$smoke) "fast" else "dalex",
       shap_reps = if (t$smoke) 1 else 25, seed = 42L, output_dir = t$out,
       metric_cutoffs = if (t$smoke) NULL else c(roc_auc = 0.75, bal_accuracy = 0.70, mcc = 0.40),
-      run_da = TRUE, da_method = "wilcoxon", transform = "log_std"
+      run_da = TRUE, da_method = "wilcoxon", transform = "clr"
     )
     list(unit = t$cohort, tempo = format(Sys.time() - t0))
   }, error = function(e) list(unit = t$cohort, erro = conditionMessage(e)))

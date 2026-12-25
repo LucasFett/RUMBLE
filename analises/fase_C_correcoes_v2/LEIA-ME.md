@@ -22,7 +22,7 @@ Os scripts da fila (`rodar_tudo.R`) foram testados em modo SMOKE. A fila repete 
 | 07 | `07_variantes_nas_mesmas_dobras.R` | de onde vem a diferenca para o SIAMCAT: CLR ou log nos dois pacotes, ensemble, busca do RF, prevalencia, balanceamento | horas |
 | 08 | `08_loco_variantes.R` | LOCO sem as amostras repetidas; decide o padrao do pacote. **Substitui o 05** | horas |
 | 09 | `09_vazamento.R` | quanto o vazamento infla, com e sem protecao, nos dois pacotes | horas |
-| 10 | `10_estudos_de_caso_log.R` | estudos de caso com `transform = "log_std"`, e a transferencia entre as coortes | cerca de um dia |
+| 10 | `10_estudos_de_caso_log.R` | estudos de caso com CLR e prevalencia minima de 5% (decisao do 08; o nome do arquivo e' antigo), e a transferencia entre as coortes | cerca de um dia |
 | 11 | `11_consenso_repetido.R` | analise completa (com SHAP) repetida com 10 sementes: intervalos da frequencia de selecao, estabilidade do consenso contra cada modelo, transferencia repetida | horas |
 | 12 | `12_pseudocontagem_desbalanceamento.R` | pseudocontagem com novo treino; desbalanceamento em 10 subamostras | menos de 1-2 h |
 | -- | `rodar.sh` | abre a fila no Terminal, com o limite de nucleos: `bash rodar.sh` | -- |
