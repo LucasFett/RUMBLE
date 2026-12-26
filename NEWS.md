@@ -5,6 +5,8 @@ New options, off by default, so existing results do not change:
 * **`ensemble_inner`:** when `TRUE`, the final model of each algorithm is the average of the models fitted on the inner cross-validation folds, instead of a single refit on the whole outer training set. Metrics, SHAP and permutation importance all refer to the averaged model. Prediction-heavy steps such as SHAP take roughly `cv_folds` times longer.
 * **`rf_tuning`:** `"wide"` (default) keeps the current search; `"narrow"` tests six configurations around `mtry = sqrt(p)`; `"fixed"` uses the `ranger` defaults.
 * **`transform`:** `"clr"` (default) or `"log_std"`, the log10 of the relative abundance, standardized inside the recipe with training statistics. `RUMBLE_crossCohort()` reuses the transformation of the source models.
+* **`RUMBLE_repeated()`:** new function that runs the whole analysis with several seeds (in parallel and resumable, if requested) and reports how much the results depend on the random partition: mean and 2.5-97.5 percentiles of each metric and of the selection frequency of each taxon, similarity between the resulting lists, and a stable core of taxa that keep their place and direction across repetitions. The first repetition reproduces the default `RUMBLE()` run.
+* **`xgb_tuning`:** `"wide"` (default) keeps the current search; `"adaptive"` limits `min_n` to values with which XGBoost can still split a cohort of that size. In cohorts of about 100 samples, most configurations of the wide search predict a constant.
 * **`compute_train_shap`:** when `FALSE`, SHAP is computed only on the test folds. The magnitude and rank stability diagnostics, which need the training values, are then not produced.
 
 New outputs, computed from SHAP values the pipeline already produces:

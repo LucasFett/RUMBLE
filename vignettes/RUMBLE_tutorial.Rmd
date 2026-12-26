@@ -214,6 +214,27 @@ for (model_name in model_names) {
 }
 ```
 
+# Stability Across Repetitions
+
+The run above uses a single random partition of the samples. `RUMBLE_repeated()` repeats the whole analysis with several seeds and reports the variation of the metrics, how often each taxon is selected, and a stable core of taxa that keep their place and direction in the consensus. It is not run here because it takes as long as `n_repeats` analyses.
+
+```{r repeated, eval=FALSE}
+repeated <- RUMBLE_repeated(
+  ps,
+  outcome_var       = "ses",
+  class_of_interest = "Low",
+  tax_level         = "Genus",
+  n_repeats         = 10,
+  n_workers         = 4,
+  checkpoint_dir    = "repeats"
+)
+
+repeated$metrics
+repeated$biomarkers[repeated$biomarkers$core, ]
+repeated$stability
+repeated$plot
+```
+
 # Session Information
 
 ```{r session_info}

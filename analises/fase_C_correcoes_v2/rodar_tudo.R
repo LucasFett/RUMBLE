@@ -14,14 +14,15 @@
 # ==============================================================================
 FILA <- c("07_variantes_nas_mesmas_dobras.R", "09_vazamento.R", "08_loco_variantes.R",
           "04_simulacao_sinal_conhecido.R", "12_pseudocontagem_desbalanceamento.R",
-          "11_consenso_repetido.R", "10_estudos_de_caso_log.R")
+          "11_consenso_repetido.R", "10_estudos_de_caso_log.R", "13_busca_do_xgboost.R")
 PASTAS <- c("07_transformacao", "09_vazamento", "08_loco", "04_simulacao",
-            "12_pseudo_desbalanceamento", "11_consenso_repetido", "10_estudos_de_caso_log")
+            "12_pseudo_desbalanceamento", "11_consenso_repetido", "10_estudos_de_caso_log",
+            "13_busca_xgboost")
 
-rodar_fila <- function(smoke) {
+rodar_fila <- function(smoke, quais = seq_along(FILA)) {
   Sys.setenv(RUMBLE_SMOKE = if (smoke) "TRUE" else "FALSE")
   on.exit(Sys.setenv(RUMBLE_SMOKE = "FALSE"))
-  vapply(seq_along(FILA), function(i) {
+  vapply(quais, function(i) {
     cat("\n========", if (smoke) "SMOKE" else "COMPLETO", FILA[i], format(Sys.time()), "========\n")
     tryCatch({
       source(FILA[i], local = FALSE)
@@ -41,12 +42,17 @@ rodar_fila <- function(smoke) {
   }, logical(1))
 }
 
-if (!file.exists("resultados_fase_C/smoke_ok.txt")) {
-  unlink(file.path("resultados_fase_C", paste0(PASTAS, "_smoke")), recursive = TRUE)
-  ok <- rodar_fila(smoke = TRUE)
-  if (!all(ok)) stop("SMOKE falhou em: ", paste(FILA[!ok], collapse = ", "),
+## SMOKE so' do que ainda nao passou. O smoke_ok.txt da primeira fila tem so' a data
+## e vale para os sete primeiros scripts; os seguintes sao anotados pelo nome.
+F_OK <- "resultados_fase_C/smoke_ok.txt"
+passou <- if (file.exists(F_OK)) c(FILA[1:7], readLines(F_OK)) else character()
+faltam <- which(!FILA %in% passou)
+if (length(faltam)) {
+  unlink(file.path("resultados_fase_C", paste0(PASTAS[faltam], "_smoke")), recursive = TRUE)
+  ok <- rodar_fila(smoke = TRUE, faltam)
+  if (!all(ok)) stop("SMOKE falhou em: ", paste(FILA[faltam][!ok], collapse = ", "),
                      ". Nada da rodada completa foi iniciado. Mande as mensagens acima.", call. = FALSE)
-  writeLines(format(Sys.time()), "resultados_fase_C/smoke_ok.txt")
+  cat(format(Sys.time()), FILA[faltam], sep = "\n", file = F_OK, append = TRUE)
 }
 ok <- rodar_fila(smoke = FALSE)
 cat("\n==== FIM", format(Sys.time()), "====\n")

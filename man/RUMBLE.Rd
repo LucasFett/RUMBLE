@@ -40,7 +40,8 @@ RUMBLE(
   rf_tuning = c("wide", "narrow", "fixed"),
   ensemble_inner = FALSE,
   compute_train_shap = TRUE,
-  transform = c("clr", "log_std")
+  transform = c("clr", "log_std"),
+  xgb_tuning = c("wide", "adaptive")
 )
 }
 \arguments{
@@ -219,6 +220,13 @@ Relative abundances use the total of all taxa in the sample. Unlike CLR,
 value depends only on the taxon and the sample total, not on which other
 taxa are absent. The choice is stored with the fold models, so
 \code{\link{RUMBLE_crossCohort}} applies the same transformation.}
+
+\item{xgb_tuning}{Character. Hyperparameter search for XGBoost. \code{"wide"}
+(default) lets \code{min_n} go up to 40, whatever the cohort size.
+\code{"adaptive"} limits it to values with which a cohort of this size can
+still split. In \pkg{xgboost} this parameter is a sum of Hessians, about one
+quarter of the number of samples in the node, so in small cohorts most of
+the wide range yields models that predict a constant.}
 }
 \value{
 A named list with the following elements:

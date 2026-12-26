@@ -241,11 +241,32 @@ NULL
   tibble::as_tibble(expand.grid(mtry = mtry, min_n = min_n))
 }
 
+#' Largest useful min_n for XGBoost in a small cohort
+#'
+#' For \pkg{xgboost}, \code{min_n} is \code{min_child_weight}, a sum of Hessians
+#' and not a number of samples. With the logistic loss each sample contributes at
+#' most 0.25 at the start, so a node of \code{n} samples carries at most
+#' \code{n / 4}, and any \code{min_n} above half of that forbids the very first
+#' split: the model predicts a constant. The limit used here still allows a split
+#' that isolates one quarter of the samples.
+#'
+#' @param y Factor with the outcome of the outer training set.
+#' @param cv_folds Integer. Number of inner folds.
+#' @return Integer between 1 and 40.
+#' @noRd
+.xgbMaxMinN <- function(y, cv_folds) {
+  # size of the balanced inner training set, the smallest one the model may see
+  n_balanced <- 2 * min(table(y)) * (cv_folds - 1) / cv_folds
+  as.integer(min(max(floor(n_balanced / 16), 1), 40))
+}
+
 ## ------------------------------------------------------------------
 ## Tune hyperparameters
 ## ------------------------------------------------------------------
 #' @param rf_tuning Hyperparameter search used for RF only; see
 #'   \code{.rfGrid()}. The other models always use \code{grid_size}.
+#' @param xgb_tuning Range of \code{min_n} used for XGB only; see
+#'   \code{.xgbMaxMinN()}.
 #' @param fold_id Identifier of the outer fold this call belongs to (used
 #'   only to label diagnostic entries in the \code{tuning_failures}
 #'   attribute below; has no effect on the tuning itself). Optional.
@@ -263,9 +284,11 @@ NULL
 .tuneModels <- function(workflows, train_data, target_var,
                         grid_size = 10L, cv_folds = 5L,
                         n_cores = 1L, seed = 42L, fold_id = NA,
-                        rf_tuning = c("wide", "narrow", "fixed")) {
+                        rf_tuning = c("wide", "narrow", "fixed"),
+                        xgb_tuning = c("wide", "adaptive")) {
 
   rf_tuning <- match.arg(rf_tuning)
+  xgb_tuning <- match.arg(xgb_tuning)
   n_features <- sum(colnames(train_data) != target_var)
 
   withr::with_seed(seed, {
@@ -300,9 +323,19 @@ NULL
     message("  Tuning model: ", name)
 
     tryCatch({
+      # NULL lets tune use its own ranges, as before
+      param_info <- if (identical(name, "XGB") && identical(xgb_tuning, "adaptive")) {
+        upper <- .xgbMaxMinN(train_data[[target_var]], cv_folds)
+        stats::update(
+          tune::extract_parameter_set_dials(wf),
+          min_n = dials::min_n(c(1L, max(upper, 2L)))
+        )
+      }
+
       res <- tune::tune_grid(
         wf,
         resamples = folds,
+        param_info = param_info,
         grid = if (identical(name, "RF")) {
           .rfGrid(rf_tuning, n_features, grid_size)
         } else {

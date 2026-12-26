@@ -62,7 +62,8 @@ uma_simulacao <- function(t) {
                   n_cores = 1L, shap_method = "fast", shap_reps = if (SMOKE) 5 else 25,
                   models = MODELS_SIM, seed = 42L, output_dir = NULL,
                   metric_cutoffs = NULL, run_da = TRUE, da_method = "wilcoxon", top_n = TOP_N, verbose = FALSE,
-                  transform = t$transform, compute_train_shap = FALSE)
+                  transform = t$transform, compute_train_shap = FALSE,
+                  xgb_tuning = if (is.null(t$xgb_tuning)) "wide" else t$xgb_tuning)   # script 13
     met <- as.data.frame(res$metrics)
     auc <- met$Mean[met$Metric == "roc_auc"]; mcc <- met$Mean[met$Metric == "mcc"]
 

@@ -423,9 +423,10 @@ em_paralelo <- function(tarefas, f) {
 ## tarefa nas saidas. y: rotulos (reais ou permutados).
 variante <- function(config, models, rf_tuning = "wide", trees = CFG$rf_trees,
                      transform = "clr", balance = CFG$class_balance_method,
-                     pseudocount = CFG$pseudocount) {
+                     pseudocount = CFG$pseudocount, xgb_tuning = "wide") {
   list(config = config, models = models, rf_tuning = rf_tuning, trees = trees,
-       transform = transform, balance = balance, pseudocount = pseudocount)
+       transform = transform, balance = balance, pseudocount = pseudocount,
+       xgb_tuning = xgb_tuning)
 }
 tarefa_rumble <- function(ids, y, tr, te, seed, taxa, run, tipos = c("unico", "ensemble")) {
   list(pacote = "RUMBLE", ids = ids, y = y, tr = tr, te = te, seed = seed, taxa = taxa,
@@ -472,7 +473,8 @@ executar_tarefa <- function(j) {
     wfs <- .rb(".buildWorkflows")(rec, xgb_trees = CFG$xgb_trees, rf_trees = run$trees, seed = j$seed)
     tuned <- .rb(".tuneModels")(wfs[names(wfs) %in% run$models], train_df, Y,
                                 grid_size = CFG$grid_size, cv_folds = CFG$cv_folds,
-                                n_cores = 1L, seed = j$seed, rf_tuning = run$rf_tuning)
+                                n_cores = 1L, seed = j$seed, rf_tuning = run$rf_tuning,
+                                xgb_tuning = run$xgb_tuning)
     falhas <- names(tuned)[vapply(tuned, is.null, logical(1))]
     res <- list(erros = if (length(falhas)) paste0(rotulo, " ", run$config, " ", run$transform, " ",
                                                    falhas, ": tuning sem resultado"))
@@ -481,7 +483,7 @@ executar_tarefa <- function(j) {
       fin <- .rb(".evaluateModels")(tuned, train_df, test_df, Y, ensemble_inner = tipo == "ensemble")
       for (m in names(fin)) {
         info <- data.frame(j$ids, transform = run$transform, balance = run$balance, model = m,
-                           config = if (m == "RF") run$config else "atual", tipo = tipo, row.names = NULL)
+                           config = if (m == "RF") run$config else if (m == "XGB" && run$xgb_tuning == "adaptive") "adaptativo" else "atual", tipo = tipo, row.names = NULL)
         mm <- fin[[m]]$metrics
         res$metrics[[length(res$metrics) + 1]] <-
           data.frame(info, metric = mm$.metric, estimate = mm$.estimate)

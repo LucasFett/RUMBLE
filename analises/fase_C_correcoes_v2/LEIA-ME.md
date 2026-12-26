@@ -25,6 +25,7 @@ Os scripts da fila (`rodar_tudo.R`) foram testados em modo SMOKE. A fila repete 
 | 10 | `10_estudos_de_caso_log.R` | estudos de caso com CLR e prevalencia minima de 5% (decisao do 08; o nome do arquivo e' antigo), e a transferencia entre as coortes | cerca de um dia |
 | 11 | `11_consenso_repetido.R` | analise completa (com SHAP) repetida com 10 sementes: intervalos da frequencia de selecao, estabilidade do consenso contra cada modelo, transferencia repetida | horas |
 | 12 | `12_pseudocontagem_desbalanceamento.R` | pseudocontagem com novo treino; desbalanceamento em 10 subamostras | menos de 1-2 h |
+| 13 | `13_busca_do_xgboost.R` | a busca `xgb_tuning = "adaptive"` melhora o XGBoost e o consenso? E o SIAMCAT global com prevalencia de 5% | horas |
 | -- | `rodar.sh` | abre a fila no Terminal, com o limite de nucleos: `bash rodar.sh` | -- |
 | -- | `rodar_tudo.R` | SMOKE de todos e depois a fila completa (07, 09, 08, 04, 12, 11, 10) | -- |
 

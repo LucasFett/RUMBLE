@@ -80,6 +80,12 @@
 #'   (\code{mtry} = square root of the number of taxa, \code{min_n} = 10). The
 #'   last two are meant for small cohorts, where the wide search tends to
 #'   select very different values across folds.
+#' @param xgb_tuning Character. Hyperparameter search for XGBoost. \code{"wide"}
+#'   (default) lets \code{min_n} go up to 40, whatever the cohort size.
+#'   \code{"adaptive"} limits it to values with which a cohort of this size can
+#'   still split. In \pkg{xgboost} this parameter is a sum of Hessians, about one
+#'   quarter of the number of samples in the node, so in small cohorts most of
+#'   the wide range yields models that predict a constant.
 #' @param ensemble_inner Logical. If \code{FALSE} (default), each algorithm is
 #'   refitted once on the whole outer training set with the selected
 #'   hyperparameters. If \code{TRUE}, one model is fitted per inner fold
@@ -262,7 +268,8 @@ RUMBLE <- function(input,
                    rf_tuning = c("wide", "narrow", "fixed"),
                    ensemble_inner = FALSE,
                    compute_train_shap = TRUE,
-                   transform = c("clr", "log_std")) {
+                   transform = c("clr", "log_std"),
+                   xgb_tuning = c("wide", "adaptive")) {
 
   msg <- function(...) {
     if (verbose) message(...)
@@ -283,8 +290,9 @@ RUMBLE <- function(input,
   # Validate class_balance_method parameter
   class_balance_method <- match.arg(class_balance_method)
 
-  # Validate rf_tuning, transform and the logical switches
+  # Validate rf_tuning, xgb_tuning, transform and the logical switches
   rf_tuning <- match.arg(rf_tuning)
+  xgb_tuning <- match.arg(xgb_tuning)
   transform <- match.arg(transform)
   for (arg in c("ensemble_inner", "compute_train_shap")) {
     value <- get(arg)
@@ -583,7 +591,7 @@ RUMBLE <- function(input,
       workflows, train_data_filtered, outcome_var,
       grid_size = grid_size, cv_folds = cv_folds,
       n_cores = n_cores, seed = seed, fold_id = fold_idx,
-      rf_tuning = rf_tuning
+      rf_tuning = rf_tuning, xgb_tuning = xgb_tuning
     )
 
     # Evaluate on the outer fold test set

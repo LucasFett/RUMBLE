@@ -821,3 +821,107 @@ test_that("transform = 'log_std' uses the sample total and is reused in the tran
 
   expect_error(run_toy(transform = "rclr"), "should be one of")
 })
+
+
+# --- xgb_tuning and RUMBLE_repeated() -----------------------------------------
+
+test_that("adaptive XGBoost search only tests min_n values that allow a split", {
+  y <- factor(rep(c("a", "b"), c(41, 35)))
+  expect_identical(.xgbMaxMinN(y, 5), 3L)                       # 56 balanced samples
+  expect_identical(.xgbMaxMinN(factor(rep(c("a", "b"), c(32, 8))), 5), 1L)
+  expect_identical(.xgbMaxMinN(factor(rep(c("a", "b"), 5000)), 5), 40L)
+
+  # 40 samples: the wide search finds no configuration that can split
+  wide <- run_toy(models = c("RF", "XGB"), grid_size = 10)
+  adaptive <- run_toy(models = c("RF", "XGB"), grid_size = 10, xgb_tuning = "adaptive")
+  expect_identical(names(wide$models), "RF")
+  expect_setequal(names(adaptive$models), c("RF", "XGB"))
+  expect_true("XGB" %in% adaptive$metrics$model)
+  hp <- adaptive$hyperparameters
+  expect_true(all(as.numeric(hp$Value[hp$Model == "XGB" & hp$Parameter == "min_n"]) <= 2))
+  # The search of the other models does not change
+  rf <- function(x) x$hyperparameters[x$hyperparameters$Model == "RF", ]
+  expect_equal(rf(wide), rf(adaptive))
+  expect_error(run_toy(xgb_tuning = "tiny"), "should be one of")
+})
+
+run_toy_repeated <- function(...) {
+  toy <- toy_data()
+  RUMBLE_repeated(
+    toy$otu, toy$meta, "Group", "Disease", outer_folds = 2, cv_folds = 2, grid_size = 2,
+    shap_reps = 1, top_n = 3, rf_trees = 20, models = c("RF", "ENET"),
+    shap_method = "dalex", verbose = FALSE, ...
+  )
+}
+
+test_that("RUMBLE_repeated() summarizes runs that match RUMBLE()", {
+  kind <- RNGkind()
+  res <- run_toy_repeated(n_repeats = 3)
+  expect_identical(RNGkind(), kind)
+  expect_equal(res$seeds, 42:44)
+  expect_equal(nrow(res$failures), 0)
+
+  # The first repetition is the default RUMBLE() run
+  toy <- toy_data()
+  suppressWarnings(single <- RUMBLE(
+    toy$otu, toy$meta, "Group", "Disease", outer_folds = 2, cv_folds = 2, grid_size = 2,
+    shap_reps = 1, top_n = 3, rf_trees = 20, models = c("RF", "ENET"), run_da = FALSE,
+    compute_train_shap = FALSE, shap_model = "consensus", verbose = FALSE
+  ))
+  first <- res$metrics_per_repeat[res$metrics_per_repeat$seed == 42, ]
+  expect_equal(first$estimate, single$metrics$Mean)
+  consensus <- single$importance$global_importance_test$spearman
+  ranked <- res$rankings[res$rankings$seed == 42 & res$rankings$model == "Consensus", ]
+  expect_equal(ranked$variable[order(ranked$rank)], as.character(consensus$variable))
+
+  auc <- res$metrics_per_repeat$estimate[res$metrics_per_repeat$model == "RF" &
+                                           res$metrics_per_repeat$metric == "roc_auc"]
+  row <- res$metrics[res$metrics$model == "RF" & res$metrics$metric == "roc_auc", ]
+  expect_equal(c(row$mean, row$sd, row$n_repeats), c(mean(auc), sd(auc), 3))
+  expect_setequal(res$stability$model, c("Consensus", "RF", "ENET"))
+  expect_s3_class(res$plot, "ggplot")
+  expect_no_error(ggplot2::ggplot_build(res$plot))
+})
+
+test_that("RUMBLE_repeated() gives the same result in parallel and from a checkpoint", {
+  skip_on_cran()
+  dir <- withr::local_tempdir()
+  withr::local_seed(5)
+  state <- .Random.seed
+  first <- run_toy_repeated(seeds = c(1, 2), checkpoint_dir = dir)
+  expect_identical(.Random.seed, state)
+  times <- file.mtime(list.files(dir, "^repeat_seed", full.names = TRUE))
+  more <- run_toy_repeated(seeds = c(1, 2, 3, 4), checkpoint_dir = dir, n_workers = 2)
+  expect_equal(more$metrics_per_repeat[more$metrics_per_repeat$seed <= 2, ],
+               first$metrics_per_repeat)
+  expect_equal(file.mtime(file.path(dir, sprintf("repeat_seed_%d.rds", 1:2))), times)
+  fresh <- run_toy_repeated(seeds = c(1, 2, 3, 4))
+  expect_equal(more[setdiff(names(more), "plot")], fresh[setdiff(names(fresh), "plot")])
+  # Another configuration must not reuse the folder
+  expect_error(run_toy_repeated(seeds = c(1, 2), checkpoint_dir = dir, transform = "log_std"),
+               "other data, other arguments")
+})
+
+test_that("stable core needs frequency and a constant direction", {
+  rk <- expand.grid(seed = 1:4, variable = c("a", "b", "c"), stringsAsFactors = FALSE)
+  rk$model <- "Consensus"; rk$score <- 1; rk$selection <- 0.5
+  rk$rank <- ifelse(rk$variable == "c" & rk$seed == 1, 9, 1)
+  rk$rho <- ifelse(rk$variable == "b" & rk$seed == 1, -0.2, 0.4)
+  rk <- rk[!(rk$variable == "a" & rk$seed == 4), ]              # filtered out in one run
+  out <- .summarizeRepeatedTaxa(rk, top_n = 3, core_frequency = 0.75)
+  out <- out[match(c("a", "b", "c"), out$variable), ]
+  expect_equal(out$top_n_frequency, c(0.75, 1, 0.75))
+  expect_equal(out$direction_agreement, c(1, 0.75, 1))
+  expect_equal(out$core, c(TRUE, FALSE, TRUE))
+  expect_equal(out$selection_mean, c(0.375, 0.5, 0.5))
+})
+
+test_that("RUMBLE_repeated() rejects invalid requests and reports failures", {
+  expect_error(run_toy_repeated(n_repeats = 1), "At least two repetitions")
+  expect_error(run_toy_repeated(seeds = c(1, 1)), "different seeds")
+  expect_error(run_toy_repeated(seed = 3), "sets these arguments itself: seed")
+  expect_error(run_toy_repeated(n_trees = 3), "Unknown arguments: n_trees")
+  expect_error(run_toy_repeated(core_frequency = 2), "core_frequency")
+  expect_error(suppressWarnings(run_toy_repeated(n_repeats = 2, metric_cutoffs = c(mcc = 2))),
+               "Fewer than two repetitions finished")
+})

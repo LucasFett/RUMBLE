@@ -56,5 +56,10 @@ utils::globalVariables(c(
   "selection_frequency", "mean_jaccard_top20",
   "mean_estimate", "mean_tpr", "model_freq", "model_n_folds", "point_color",
   "sample_id", "scaled_abs_contribution", "sd_auc", "sd_estimate", "sd_tpr",
-  "std_err", "tpr", "ymax", "ymin"
+  "std_err", "tpr", "ymax", "ymin",
+
+  # RUMBLE_repeated()
+  "core", "direction_agreement", "estimate", "metric", "positive", "rho", "score",
+  "seed", "selection", "selection_mean", "selection_q025", "selection_q975",
+  "top_n_frequency"
 ))

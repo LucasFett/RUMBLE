@@ -130,11 +130,16 @@ The table below summarizes the most relevant arguments for practical use and rev
 | `grid_size` | Controls tuning intensity | `30` |
 | `shap_reps` | Number of repetitions for SHAP and permutation importance | `25` |
 | `shap_method` | SHAP strategy (`"dalex"`: DALEX sampling-based approximation; `"fast"`: optional **fastshap**; `"exact"` is a legacy alias of `"dalex"`) | `"dalex"` |
+| `transform` | Transformation of the retained taxa: `"clr"`, or `"log_std"` (log10 of the relative abundance, standardized with training statistics) | `"clr"` |
+| `ensemble_inner` | Averages the models of the inner folds within each algorithm, instead of refitting one model | `FALSE` |
+| `rf_tuning` | Random Forest search (`"wide"`, `"narrow"` or `"fixed"`) | `"wide"` |
+| `xgb_tuning` | XGBoost search; `"adaptive"` limits `min_n` according to the cohort size | `"wide"` |
+| `compute_train_shap` | Also computes SHAP on the training folds, for the magnitude and rank diagnostics | `TRUE` |
 | `metric_cutoffs` | Minimum quality filter for selecting interpretable models | `NULL` |
 | `shap_model` | Controls which model-specific SHAP profiles are generated | `"all"` |
 | `output_dir` | Directory used for automatic export of plots and tables | `NULL` |
 
-**Note:** SHAP importance is always computed on both the training and test partitions internally; there is no `shap_data` argument to choose between them. The test-set signature is used as the primary consensus source when available (`results$importance$global_importance_test`), and the training-set signature is retained for audit/debugging purposes (`results$importance$global_importance_train`).
+**Note:** by default, SHAP importance is computed on both the training and test partitions; `compute_train_shap = FALSE` skips the training one. The test-set signature is used as the primary consensus source when available (`results$importance$global_importance_test`), and the training-set signature is retained for audit/debugging purposes (`results$importance$global_importance_train`).
 
 **Note on `class_balance_method`:** all four options are recipe steps and therefore act identically on all four base learners (RF, XGB, ENET, KNN). `"downsample"` discards majority-class rows; `"upsample"` duplicates minority-class rows instead (keeps all data, no synthetic values, most robust with a very small minority class); `"smote"` generates synthetic minority-class rows by interpolating between nearest neighbors (keeps all majority-class data, but needs at least 6 minority-class samples -- `neighbors + 1`, default `neighbors = 5` -- in every resample, so it can fail under severe imbalance; that failure is recorded in `results$tuning_failures` rather than silently dropped); `"none"` applies no balancing at all. An earlier engine-level `"class_weights"` mode (`ranger::class.weights` for RF, `xgboost::scale_pos_weight` for XGB) has been removed: it was only ever confirmed to measurably affect predictions for **XGB**. For **RF**, `ranger::class.weights` was passed through to the engine correctly (verified via `parsnip::translate()`), but had no measurable practical effect, because `parsnip` always fits a `ranger` *probability* forest for classification, and `class.weights` in that mode only nudges the splitting rule rather than reweighting the final prediction the way it does in `ranger`'s plain classification mode -- confirmed empirically across 20 synthetic replicates, including with weights 10x more extreme than that mode computed by default, with no change in minority-class recall either way. ENET and KNN never had a native per-class weighting mechanism at all. `"upsample"` and `"smote"` were added specifically to give a method that works uniformly across every model, which `"class_weights"` could not.
 
@@ -159,6 +164,8 @@ The table below summarizes the most relevant arguments for practical use and rev
 | `shap_consistency` | Inter-fold SHAP ranking stability per model |
 | `feature_frequency` | Per-model and consensus top-N selection frequency across outer folds (always unfiltered, regardless of `apply_stability_filter`) |
 | `hyperparameter_stability` | Variance of selected hyperparameters across outer folds |
+| `consensus_stability` | Fold-to-fold agreement of the consensus ranking, next to that of each model |
+| `shap_linearity` | Which taxa are selected by linear and non-linear models, and how far each abundance-SHAP relationship is from a straight line |
 | `metrics_per_fold` | Raw per-fold performance metrics (before summarization into `metrics`) |
 | `tuning_failures` | Log of every model/fold whose inner-loop tuning failed, with the real error message (`fold`, `model`, `error`); empty if none did |
 
@@ -272,6 +279,29 @@ This organization makes the output directory substantially more reviewer-friendl
 RUMBLE 3.1.0 enforces strict mathematical alignment in the extraction of metrics from the **Nested Cross-Validation** inner loop. When the hyperparameter tuning step selects the winning configuration (e.g., the one that maximizes MCC), RUMBLE extracts all other metrics (AUC, Accuracy, F1, etc.) exclusively from that exact same configuration (`.config`).
 
 This prevents "Optimization Reporting Bias" (where one might incorrectly report the maximum AUC from configuration A alongside the maximum MCC from configuration B). The resulting `results$cv_metrics` table provides an accurate estimation of inner-fold performance. Comparing these inner metrics with the outer-fold test metrics (`results$metrics`) allows researchers to rigorously assess the **Generalization Gap** and diagnose potential model overfitting before deriving biomarker interpretations.
+
+---
+
+## How stable is the signature? `RUMBLE_repeated()`
+
+One run depends on one random partition of the samples. In small cohorts, another seed can change a good part of the list of taxa. `RUMBLE_repeated()` runs the whole analysis once per seed and reports what remains:
+
+```r
+rep <- RUMBLE_repeated(
+  counts, metadata,
+  outcome_var = "group", class_of_interest = "CRC",
+  outer_folds = 3, n_repeats = 10,
+  n_workers = 4,                  # repetitions that run at the same time
+  checkpoint_dir = "repeats"      # resumes from here if interrupted
+)
+
+rep$metrics                              # mean, SD and 2.5-97.5 percentiles
+rep$biomarkers[rep$biomarkers$core, ]    # stable core of taxa
+rep$stability                            # similarity between the lists of taxa
+rep$plot                                 # selection frequency with intervals
+```
+
+The intervals describe the effect of the random partition of the same samples. They are not confidence intervals for a new cohort; for that, use `RUMBLE_crossCohort()`. The default `shap_method = "fast"` needs the **fastshap** package.
 
 ---
 
