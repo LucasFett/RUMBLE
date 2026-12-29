@@ -322,8 +322,7 @@ computeFeatureImportance <- function(explainers,
     msg("Computing SHAP values using FAST approximation method...")
 
     if (!requireNamespace("fastshap", quietly = TRUE)) {
-      stop("The 'fastshap' package is required for shap_method='fast'. ",
-           "Install it with: install.packages('fastshap')")
+      stop(.fastshapMessage())
     }
 
     shap <- purrr::map_dfr(explainers, function(exp) {
@@ -559,4 +558,15 @@ evaluateInterModelConsistency <- function(shap_raw, top_n_jaccard = 20) {
   }
 
   return(results)
+}
+
+#' The \pkg{fastshap} package is no longer on CRAN
+#' @noRd
+.fastshapMessage <- function() {
+  paste0(
+    "The 'fastshap' package is required for shap_method = 'fast'. It was archived ",
+    "from CRAN in May 2026; install it with ",
+    "remotes::install_github('bgreenwell/fastshap'), or use shap_method = 'dalex', ",
+    "which needs no extra package but is much slower."
+  )
 }

@@ -95,8 +95,8 @@
 #'   \code{cv_folds} times longer.
 #' @param compute_train_shap Logical. Whether to also compute SHAP values on
 #'   the training folds (default \code{TRUE}). The consensus uses only the test
-#'   folds; the training values feed the magnitude and rank stability
-#'   diagnostics, which are not produced when this is \code{FALSE}. Because
+#'   folds; the training values feed the magnitude stability diagnostic,
+#'   which is not produced when this is \code{FALSE}. Because
 #'   SHAP is sampled, turning this off also changes the random draws used for
 #'   the test folds, so those values differ slightly between the two settings.
 #' @param min_prevalence Numeric. Minimum prevalence threshold for
@@ -193,6 +193,10 @@
 #'       columns added to the exported \verb{*_model_metrics.tsv} file,
 #'       which record, per model, how many of the outer folds actually
 #'       produced a usable fit.
+#'     \item \code{run_info}: Data.frame (\code{type}, \code{item},
+#'       \code{value}) with every argument used, including the seed, the number of
+#'       samples and taxa, the R session and the package versions. Exported as
+#'       \verb{*_run_info.tsv}.
 #'   }
 #'
 #'   If every model fails to tune/evaluate in every single outer fold (total
@@ -352,6 +356,10 @@ RUMBLE <- function(input,
     models <- unique(models)
   }
 
+  # Arguments as used, after validation; see 'run_info' in the return value
+  run_args <- mget(setdiff(names(formals(RUMBLE)), c("input", "metadata", "outcome_var",
+                                                     "class_of_interest")))
+
   RNGkind("L'Ecuyer-CMRG")
   set.seed(seed)
 
@@ -363,80 +371,16 @@ RUMBLE <- function(input,
   msg("======================================================")
   msg("[1/5] Preparing data...")
 
-  prep <- prepareData(
-    input = input,
-    metadata = metadata,
-    tax_level = tax_level,
-    min_prevalence = 0.0,
-    min_abundance = min_abundance,
-    remove_unclassified = remove_unclassified,
-    unclassified_patterns = unclassified_patterns,
-    verbose = verbose
+  prepared <- .prepareAnalysis(
+    input = input, metadata = metadata, outcome_var = outcome_var,
+    class_of_interest = class_of_interest, tax_level = tax_level,
+    min_abundance = min_abundance, remove_unclassified = remove_unclassified,
+    unclassified_patterns = unclassified_patterns, verbose = verbose
   )
-
-  # Store filtered_counts for later use in plotting and DA analysis
-  filtered_counts <- prep$filtered_counts
-
-  ## Build analysis data.frame
-  if (!outcome_var %in% colnames(prep$metadata)) {
-    stop("Variable '", outcome_var,
-         "' not found in metadata. Available: ",
-         paste(colnames(prep$metadata), collapse = ", "))
-  }
-
-  # Add outcome variable as a new column
-  analysis_df <- prep$features
-  analysis_df[[outcome_var]] <- prep$metadata[[outcome_var]]
-
-  ## Remove samples with NA in outcome
-  valid_idx <- !is.na(analysis_df[[outcome_var]])
-  n_before <- nrow(analysis_df)
-
-  analysis_df <- analysis_df[valid_idx, , drop = FALSE]
-  filtered_counts <- filtered_counts[valid_idx, , drop = FALSE]
-  prep$metadata <- prep$metadata[valid_idx, , drop = FALSE]
-
-  n_after <- nrow(analysis_df)
-
-  if (n_before > n_after) {
-    msg("Removed ", n_before - n_after,
-        " samples with NA in '", outcome_var, "'")
-  }
-
-  analysis_df[[outcome_var]] <- droplevels(
-    as.factor(analysis_df[[outcome_var]])
-  )
-
-  lvls <- levels(analysis_df[[outcome_var]])
-  if (length(lvls) != 2L) {
-    stop("RUMBLE currently supports binary classification only. ",
-         "Found ", length(lvls), " levels in '", outcome_var, "'.")
-  }
-
-  # Validate class_of_interest parameter
-  if (missing(class_of_interest)) {
-    stop("'class_of_interest' is required. Specify which class you want to study ",
-         "(e.g., class_of_interest = 'CRC').")
-  }
-
-  if (!class_of_interest %in% lvls) {
-    stop("'", class_of_interest, "' not found in '", outcome_var, "'. ",
-         "Available classes: ", paste(lvls, collapse = ", "))
-  }
-
-  # Reorder factor levels to ensure class_of_interest is the second level
-  negative_class <- lvls[lvls != class_of_interest]
-
-  if (length(negative_class) != 1L) {
-    stop("Expected exactly one negative class, but found ", length(negative_class), ".")
-  }
-
-  analysis_df[[outcome_var]] <- factor(
-    analysis_df[[outcome_var]],
-    levels = c(negative_class, class_of_interest)
-  )
-
-  prep$metadata[[outcome_var]] <- analysis_df[[outcome_var]]
+  prep <- prepared$prep
+  analysis_df <- prepared$analysis_df
+  filtered_counts <- prepared$filtered_counts
+  negative_class <- prepared$negative_class
 
   msg("Reordered factor levels: '", negative_class, "' (reference) vs '",
       class_of_interest, "' (class of interest)")
@@ -477,154 +421,29 @@ RUMBLE <- function(input,
   ## ==================================================================
   msg("[3/5] & [4/5] Running Nested CV (Tuning and Evaluating)...")
 
-  fold_results <- purrr::imap(outer_folds_obj$splits, function(split_obj, fold_idx) {
-    fold_name <- paste0("Fold_", fold_idx)
-    msg("\n=====================================")
-    msg("  Processing ", fold_name)
-    msg("=====================================")
-
-    train_data <- rsample::training(split_obj)
-    test_data  <- rsample::testing(split_obj)
-
-    msg("  Train: ", nrow(train_data), " | Test: ", nrow(test_data))
-
-    # ---------------------------------------------------------------
-    #%% [ORIGINAL -- pre-commit1] CLR was applied BEFORE the intra-fold
-    #%% prevalence filter, violating what Section 2.1.1 of the manuscript
-    #%% promises. The per-sample geometric mean used in the CLR included
-    #%% taxa that would be discarded immediately afterward by the filter.
-    #%%
-    #%% # ---------------------------------------------------------------
-    #%% # STRICT SEPARATION: CLR applied intra-fold to avoid Data Leakage criticism
-    #%% # ---------------------------------------------------------------
-    #%% train_data <- .apply_clr(train_data, outcome_var, pseudocount = 1e-6)
-    #%% test_data  <- .apply_clr(test_data, outcome_var, pseudocount = 1e-6)
-    #%% # ---------------------------------------------------------------
-    #%% # STRICT ANTI-LEAKAGE FILTER: Dynamic Prevalence based on Train only
-    #%% # ---------------------------------------------------------------
-    #%% train_ids <- rownames(train_data)
-    #%% train_counts <- filtered_counts[rownames(filtered_counts) %in% train_ids, , drop = FALSE]
-    #%% train_depths <- rowSums(train_counts)
-    #%% train_depths[train_depths == 0] <- 1
-    #%% train_rel <- sweep(train_counts, 1, train_depths, "/")
-    #%% prev_train <- colMeans(train_rel > min_abundance)
-    #%% valid_taxa <- names(prev_train)[prev_train >= min_prevalence]
-    #%% cols_to_keep <- c(valid_taxa, outcome_var)
-    #%% train_data_filtered <- train_data[, colnames(train_data) %in% cols_to_keep, drop = FALSE]
-    #%% test_data_filtered  <- test_data[, colnames(test_data) %in% cols_to_keep, drop = FALSE]
-    # ---------------------------------------------------------------
-    # STRICT ANTI-LEAKAGE FILTER: Dynamic Prevalence based on Train only
-    # Executed BEFORE the CLR (post-submission fix): Section 2.1.1 of the
-    # manuscript promises that the CLR operates only on taxa that survive
-    # the intra-fold prevalence filter. Before this fix, the CLR was
-    # computed on the full (pre-filter) table, causing the per-sample
-    # log-geometric-mean to include taxa that would be discarded next --
-    # inconsistent with both the text and the anti-leakage design.
-    # ---------------------------------------------------------------
-    train_ids <- rownames(train_data)
-    train_counts <- filtered_counts[rownames(filtered_counts) %in% train_ids, , drop = FALSE]
-
-    # Calculate relative abundance internally for prevalence assessment
-    train_depths <- rowSums(train_counts)
-    train_depths[train_depths == 0] <- 1
-    train_rel <- sweep(train_counts, 1, train_depths, "/")
-
-    # Calculate prevalence looking only at Training data
-    prev_train <- colMeans(train_rel > min_abundance)
-    valid_taxa <- names(prev_train)[prev_train >= min_prevalence]
-
-    # Keep only validated taxa + target variable (still pre-CLR here)
-    cols_to_keep <- c(valid_taxa, outcome_var)
-
-    train_data_filtered <- train_data[, colnames(train_data) %in% cols_to_keep, drop = FALSE]
-    test_data_filtered  <- test_data[, colnames(test_data) %in% cols_to_keep, drop = FALSE]
-
-    msg("  Anti-Leakage: Retained ", length(valid_taxa), " taxa prevalent in training fold.")
-    # ---------------------------------------------------------------
-
-    # ---------------------------------------------------------------
-    # STRICT SEPARATION: CLR applied intra-fold, now ONLY on the taxa that
-    # survived the prevalence filter above. The training set defines the
-    # retained taxa (train_data_filtered); the same set of columns is
-    # applied to the test set (test_data_filtered) before the CLR,
-    # ensuring both sets share the same compositional space.
-    # ---------------------------------------------------------------
-    # With transform = "log_std" the log replaces the CLR at this same point.
-    depths <- rowSums(filtered_counts)
-    names(depths) <- rownames(filtered_counts)
-    train_data_filtered <- .transformTaxa(
-      train_data_filtered, outcome_var, transform = transform,
-      pseudocount = pseudocount, depths = depths[rownames(train_data_filtered)]
-    )
-    test_data_filtered <- .transformTaxa(
-      test_data_filtered, outcome_var, transform = transform,
-      pseudocount = pseudocount, depths = depths[rownames(test_data_filtered)]
-    )
-    # ---------------------------------------------------------------
-
-    # Build recipe and workflows. Class balancing (class_balance_method) is
-    # entirely recipe-level (see .buildRecipe()) -- no per-fold engine-level
-    # weights need to be computed here.
-    set.seed(seed)
-    recipe <- .buildRecipe(
-      train_data_filtered,
-      outcome_var,
-      class_balance_method = class_balance_method,
-      seed = seed,
-      correlation_threshold = correlation_threshold
-    )
-    workflows <- .buildWorkflows(
-      recipe, xgb_trees = xgb_trees, rf_trees = rf_trees, seed = seed
-    )
-
-    # Restrict to the user-requested subset of the model pool (default:
-    # all four). .buildWorkflows() always builds all four specs -- cheap to
-    # construct -- so filtering here, once per fold and before tuning, is
-    # simpler than threading the subset into .buildWorkflows() itself, and
-    # keeps every downstream step (tuning, evaluation, metric_cutoffs,
-    # SHAP, consensus) working over "however many models are present",
-    # exactly as it already does when metric_cutoffs drops a model later.
-    workflows <- workflows[names(workflows) %in% models]
-
-    # Tune models (Inner loop)
-    tuned <- .tuneModels(
-      workflows, train_data_filtered, outcome_var,
-      grid_size = grid_size, cv_folds = cv_folds,
-      n_cores = n_cores, seed = seed, fold_id = fold_idx,
-      rf_tuning = rf_tuning, xgb_tuning = xgb_tuning
-    )
-
-    # Evaluate on the outer fold test set
-    final_models <- .evaluateModels(
-      tuned, train_data_filtered, test_data_filtered, outcome_var,
-      ensemble_inner = ensemble_inner
-    )
-
-    list(
-      fold_id = fold_idx,
-      train_data = train_data_filtered,
-      test_data = test_data_filtered,
-      tuned = tuned,
-      models = final_models,
-      transform = transform,
-      # Structured tuning-failure diagnostics for this fold (empty list if
-      # every model tuned successfully) -- see .tuneModels().
-      tuning_failures = attr(tuned, "tuning_failures")
-    )
-  })
+  fold_results <- .runOuterFolds(
+    outer_folds_obj, filtered_counts, outcome_var, models = models,
+    min_prevalence = min_prevalence, min_abundance = min_abundance,
+    transform = transform, pseudocount = pseudocount,
+    class_balance_method = class_balance_method,
+    correlation_threshold = correlation_threshold,
+    xgb_trees = xgb_trees, rf_trees = rf_trees, grid_size = grid_size,
+    cv_folds = cv_folds, rf_tuning = rf_tuning, xgb_tuning = xgb_tuning,
+    ensemble_inner = ensemble_inner, n_cores = n_cores, seed = seed,
+    verbose = verbose
+  )
 
   ## ==================================================================
   ## 4.5 Aggregate Metrics and Apply Cutoffs
   ## ==================================================================
+  run_info <- .runInfo(
+    c(list(outcome_var = outcome_var, class_of_interest = class_of_interest), run_args),
+    analysis_df, outcome_var, fold_results
+  )
+
   msg("\nAggregating metrics across all ", outer_folds, " outer folds...")
 
-  all_metrics <- purrr::map_dfr(fold_results, function(res) {
-    purrr::imap_dfr(res$models, function(mod, model_name) {
-      mod$metrics %>%
-        dplyr::mutate(model = model_name, fold = res$fold_id)
-    })
-  })
-  all_metrics <- .zeroUndefinedMetrics(all_metrics)
+  all_metrics <- .collectFoldMetrics(fold_results)
 
   # -------------------------------------------------------------------------
   # Per-model, per-fold tuning outcome (including complete failures). This
@@ -645,13 +464,7 @@ RUMBLE <- function(input,
   # Real per-failure diagnostics (fold, model, underlying error message from
   # the engine/tune_grid() itself, not just the generic
   # "No results are available" message tune::select_best() raises).
-  all_tuning_failures <- purrr::map_dfr(fold_results, function(res) {
-    if (length(res$tuning_failures) == 0) return(NULL)
-    purrr::map_dfr(res$tuning_failures, function(f) {
-      data.frame(fold = f$fold_id, model = f$model, error = f$error,
-                stringsAsFactors = FALSE)
-    })
-  })
+  all_tuning_failures <- .collectTuningFailures(fold_results)
 
   # -------------------------------------------------------------------------
   # Guard: every model failed to tune/evaluate in every single outer fold.
@@ -767,7 +580,7 @@ RUMBLE <- function(input,
   ## ==================================================================
   # The test-set signature is the primary consensus source and is always
   # computed. The train-set signature (compute_train_shap) is kept for
-  # audit/debugging and for the magnitude/rank stability diagnostics.
+  # audit/debugging and for the magnitude stability diagnostic.
   compute_train <- compute_train_shap
   compute_test  <- TRUE
 
@@ -1383,6 +1196,9 @@ RUMBLE <- function(input,
     # =========================================================================
 
     # 1. Sample-level Out-of-Fold (OOF) predictions
+    # Version, seed and arguments, so that every table can be traced to the run
+    readr::write_tsv(run_info, paste0(prefix, "_run_info.tsv"))
+
     msg("Exporting Out-of-Fold predictions...")
     oof_preds <- purrr::imap_dfr(final_models_consolidated, function(mod_data, model_name) {
       df <- mod_data$predictions
@@ -1533,18 +1349,6 @@ RUMBLE <- function(input,
         readr::write_tsv(gap_summary, paste0(prefix, "_publication_generalization_gap.tsv"))
       }
     }
-    # --- NEW BLOCK: SHAP RANK STABILITY (Top N) ---
-    if (nrow(all_shap_raw_train) > 0 && nrow(all_shap_raw_test) > 0) {
-      shap_rank_stab <- evaluateShapRankStability(
-        shap_raw_train = all_shap_raw_train,
-        shap_raw_test = all_shap_raw_test,
-        top_n = top_n
-      )
-      if (!is.null(shap_rank_stab)) {
-        readr::write_tsv(shap_rank_stab, paste0(prefix, "_shap_rank_stability_top", top_n, ".tsv"))
-      }
-    }
-    # ------------------------------------------------------------
     # -----------------------------------------------------------
     # --- NEW BLOCK: CORE CONSENSUS BIOMARKERS (STEP 5) ---
     if (!is.null(importance$shap_top$spearman) && nrow(importance$shap_top$spearman) > 0) {
@@ -1610,13 +1414,331 @@ RUMBLE <- function(input,
     feature_frequency   = feature_frequency,
     hyperparameter_stability = hyperparameter_stability,
     metrics_per_fold    = all_metrics,
-    tuning_failures     = all_tuning_failures
+    tuning_failures     = all_tuning_failures,
+    run_info            = run_info
   )
 }
 
 ## ==================================================================
 ## Internal Helper Functions
 ## ==================================================================
+
+#' Prepare the data of an analysis and order the classes
+#'
+#' Shared by \code{RUMBLE()}, \code{RUMBLE_negativeControl()} and
+#' \code{evaluateSequencingDepth()}, so that all start from the same samples and
+#' taxa. The class of interest becomes the second factor level.
+#' @noRd
+.prepareAnalysis <- function(input, metadata, outcome_var, class_of_interest,
+                             tax_level = NULL, min_abundance = 0.0001,
+                             remove_unclassified = FALSE,
+                             unclassified_patterns = "uncultured|unknown|unclassified",
+                             verbose = TRUE) {
+  msg <- function(...) {
+    if (verbose) message(...)
+  }
+
+  prep <- prepareData(
+    input = input,
+    metadata = metadata,
+    tax_level = tax_level,
+    min_prevalence = 0.0,
+    min_abundance = min_abundance,
+    remove_unclassified = remove_unclassified,
+    unclassified_patterns = unclassified_patterns,
+    verbose = verbose
+  )
+
+  # Store filtered_counts for later use in plotting and DA analysis
+  filtered_counts <- prep$filtered_counts
+
+  ## Build analysis data.frame
+  if (!outcome_var %in% colnames(prep$metadata)) {
+    stop("Variable '", outcome_var,
+         "' not found in metadata. Available: ",
+         paste(colnames(prep$metadata), collapse = ", "))
+  }
+
+  # Add outcome variable as a new column
+  analysis_df <- prep$features
+  analysis_df[[outcome_var]] <- prep$metadata[[outcome_var]]
+
+  ## Remove samples with NA in outcome
+  valid_idx <- !is.na(analysis_df[[outcome_var]])
+  n_before <- nrow(analysis_df)
+
+  analysis_df <- analysis_df[valid_idx, , drop = FALSE]
+  filtered_counts <- filtered_counts[valid_idx, , drop = FALSE]
+  prep$metadata <- prep$metadata[valid_idx, , drop = FALSE]
+
+  n_after <- nrow(analysis_df)
+
+  if (n_before > n_after) {
+    msg("Removed ", n_before - n_after,
+        " samples with NA in '", outcome_var, "'")
+  }
+
+  analysis_df[[outcome_var]] <- droplevels(
+    as.factor(analysis_df[[outcome_var]])
+  )
+
+  lvls <- levels(analysis_df[[outcome_var]])
+  if (length(lvls) != 2L) {
+    stop("RUMBLE currently supports binary classification only. ",
+         "Found ", length(lvls), " levels in '", outcome_var, "'.")
+  }
+
+  # Validate class_of_interest parameter
+  if (missing(class_of_interest)) {
+    stop("'class_of_interest' is required. Specify which class you want to study ",
+         "(e.g., class_of_interest = 'CRC').")
+  }
+
+  if (!class_of_interest %in% lvls) {
+    stop("'", class_of_interest, "' not found in '", outcome_var, "'. ",
+         "Available classes: ", paste(lvls, collapse = ", "))
+  }
+
+  # Reorder factor levels to ensure class_of_interest is the second level
+  negative_class <- lvls[lvls != class_of_interest]
+
+  if (length(negative_class) != 1L) {
+    stop("Expected exactly one negative class, but found ", length(negative_class), ".")
+  }
+
+  analysis_df[[outcome_var]] <- factor(
+    analysis_df[[outcome_var]],
+    levels = c(negative_class, class_of_interest)
+  )
+
+  prep$metadata[[outcome_var]] <- analysis_df[[outcome_var]]
+
+  list(prep = prep, analysis_df = analysis_df, filtered_counts = filtered_counts,
+       negative_class = negative_class)
+}
+
+#' Tune and evaluate the models in each outer fold
+#'
+#' Every step that depends on the samples (taxa filter, transformation, recipe
+#' and tuning) uses only the training partition of the fold.
+#' @noRd
+.runOuterFolds <- function(outer_folds_obj, filtered_counts, outcome_var, models,
+                           min_prevalence, min_abundance, transform, pseudocount,
+                           class_balance_method, correlation_threshold, xgb_trees,
+                           rf_trees, grid_size, cv_folds, rf_tuning, xgb_tuning,
+                           ensemble_inner, n_cores, seed, verbose) {
+  msg <- function(...) {
+    if (verbose) message(...)
+  }
+
+  purrr::imap(outer_folds_obj$splits, function(split_obj, fold_idx) {
+    fold_name <- paste0("Fold_", fold_idx)
+    msg("\n=====================================")
+    msg("  Processing ", fold_name)
+    msg("=====================================")
+
+    train_data <- rsample::training(split_obj)
+    test_data  <- rsample::testing(split_obj)
+
+    msg("  Train: ", nrow(train_data), " | Test: ", nrow(test_data))
+
+    # ---------------------------------------------------------------
+    #%% [ORIGINAL -- pre-commit1] CLR was applied BEFORE the intra-fold
+    #%% prevalence filter, violating what Section 2.1.1 of the manuscript
+    #%% promises. The per-sample geometric mean used in the CLR included
+    #%% taxa that would be discarded immediately afterward by the filter.
+    #%%
+    #%% # ---------------------------------------------------------------
+    #%% # STRICT SEPARATION: CLR applied intra-fold to avoid Data Leakage criticism
+    #%% # ---------------------------------------------------------------
+    #%% train_data <- .apply_clr(train_data, outcome_var, pseudocount = 1e-6)
+    #%% test_data  <- .apply_clr(test_data, outcome_var, pseudocount = 1e-6)
+    #%% # ---------------------------------------------------------------
+    #%% # STRICT ANTI-LEAKAGE FILTER: Dynamic Prevalence based on Train only
+    #%% # ---------------------------------------------------------------
+    #%% train_ids <- rownames(train_data)
+    #%% train_counts <- filtered_counts[rownames(filtered_counts) %in% train_ids, , drop = FALSE]
+    #%% train_depths <- rowSums(train_counts)
+    #%% train_depths[train_depths == 0] <- 1
+    #%% train_rel <- sweep(train_counts, 1, train_depths, "/")
+    #%% prev_train <- colMeans(train_rel > min_abundance)
+    #%% valid_taxa <- names(prev_train)[prev_train >= min_prevalence]
+    #%% cols_to_keep <- c(valid_taxa, outcome_var)
+    #%% train_data_filtered <- train_data[, colnames(train_data) %in% cols_to_keep, drop = FALSE]
+    #%% test_data_filtered  <- test_data[, colnames(test_data) %in% cols_to_keep, drop = FALSE]
+    # ---------------------------------------------------------------
+    # STRICT ANTI-LEAKAGE FILTER: Dynamic Prevalence based on Train only
+    # Executed BEFORE the CLR (post-submission fix): Section 2.1.1 of the
+    # manuscript promises that the CLR operates only on taxa that survive
+    # the intra-fold prevalence filter. Before this fix, the CLR was
+    # computed on the full (pre-filter) table, causing the per-sample
+    # log-geometric-mean to include taxa that would be discarded next --
+    # inconsistent with both the text and the anti-leakage design.
+    # ---------------------------------------------------------------
+    train_ids <- rownames(train_data)
+    train_counts <- filtered_counts[rownames(filtered_counts) %in% train_ids, , drop = FALSE]
+
+    # Calculate relative abundance internally for prevalence assessment
+    train_depths <- rowSums(train_counts)
+    train_depths[train_depths == 0] <- 1
+    train_rel <- sweep(train_counts, 1, train_depths, "/")
+
+    # Calculate prevalence looking only at Training data
+    prev_train <- colMeans(train_rel > min_abundance)
+    valid_taxa <- names(prev_train)[prev_train >= min_prevalence]
+
+    # Keep only validated taxa + target variable (still pre-CLR here)
+    cols_to_keep <- c(valid_taxa, outcome_var)
+
+    train_data_filtered <- train_data[, colnames(train_data) %in% cols_to_keep, drop = FALSE]
+    test_data_filtered  <- test_data[, colnames(test_data) %in% cols_to_keep, drop = FALSE]
+
+    msg("  Anti-Leakage: Retained ", length(valid_taxa), " taxa prevalent in training fold.")
+    # ---------------------------------------------------------------
+
+    # ---------------------------------------------------------------
+    # STRICT SEPARATION: CLR applied intra-fold, now ONLY on the taxa that
+    # survived the prevalence filter above. The training set defines the
+    # retained taxa (train_data_filtered); the same set of columns is
+    # applied to the test set (test_data_filtered) before the CLR,
+    # ensuring both sets share the same compositional space.
+    # ---------------------------------------------------------------
+    # With transform = "log_std" the log replaces the CLR at this same point.
+    depths <- rowSums(filtered_counts)
+    names(depths) <- rownames(filtered_counts)
+    train_data_filtered <- .transformTaxa(
+      train_data_filtered, outcome_var, transform = transform,
+      pseudocount = pseudocount, depths = depths[rownames(train_data_filtered)]
+    )
+    test_data_filtered <- .transformTaxa(
+      test_data_filtered, outcome_var, transform = transform,
+      pseudocount = pseudocount, depths = depths[rownames(test_data_filtered)]
+    )
+    # ---------------------------------------------------------------
+
+    # Build recipe and workflows. Class balancing (class_balance_method) is
+    # entirely recipe-level (see .buildRecipe()) -- no per-fold engine-level
+    # weights need to be computed here.
+    set.seed(seed)
+    recipe <- .buildRecipe(
+      train_data_filtered,
+      outcome_var,
+      class_balance_method = class_balance_method,
+      seed = seed,
+      correlation_threshold = correlation_threshold
+    )
+    workflows <- .buildWorkflows(
+      recipe, xgb_trees = xgb_trees, rf_trees = rf_trees, seed = seed
+    )
+
+    # Restrict to the user-requested subset of the model pool (default:
+    # all four). .buildWorkflows() always builds all four specs -- cheap to
+    # construct -- so filtering here, once per fold and before tuning, is
+    # simpler than threading the subset into .buildWorkflows() itself, and
+    # keeps every downstream step (tuning, evaluation, metric_cutoffs,
+    # SHAP, consensus) working over "however many models are present",
+    # exactly as it already does when metric_cutoffs drops a model later.
+    workflows <- workflows[names(workflows) %in% models]
+
+    # Tune models (Inner loop)
+    tuned <- .tuneModels(
+      workflows, train_data_filtered, outcome_var,
+      grid_size = grid_size, cv_folds = cv_folds,
+      n_cores = n_cores, seed = seed, fold_id = fold_idx,
+      rf_tuning = rf_tuning, xgb_tuning = xgb_tuning
+    )
+
+    # Evaluate on the outer fold test set
+    final_models <- .evaluateModels(
+      tuned, train_data_filtered, test_data_filtered, outcome_var,
+      ensemble_inner = ensemble_inner
+    )
+
+    list(
+      fold_id = fold_idx,
+      train_data = train_data_filtered,
+      test_data = test_data_filtered,
+      tuned = tuned,
+      models = final_models,
+      transform = transform,
+      # Structured tuning-failure diagnostics for this fold (empty list if
+      # every model tuned successfully) -- see .tuneModels().
+      tuning_failures = attr(tuned, "tuning_failures")
+    )
+  })
+}
+
+#' Metrics of every model in every outer fold
+#' @noRd
+.collectFoldMetrics <- function(fold_results) {
+  all_metrics <- purrr::map_dfr(fold_results, function(res) {
+    purrr::imap_dfr(res$models, function(mod, model_name) {
+      mod$metrics %>%
+        dplyr::mutate(model = model_name, fold = res$fold_id)
+    })
+  })
+  .zeroUndefinedMetrics(all_metrics)
+}
+
+#' Errors of the models that could not be tuned
+#' @noRd
+.collectTuningFailures <- function(fold_results) {
+  purrr::map_dfr(fold_results, function(res) {
+    if (length(res$tuning_failures) == 0) return(NULL)
+    purrr::map_dfr(res$tuning_failures, function(f) {
+      data.frame(fold = f$fold_id, model = f$model, error = f$error,
+                 stringsAsFactors = FALSE)
+    })
+  })
+}
+
+#' Record what is needed to run an analysis again
+#'
+#' @param args Named list with the arguments, as used after validation.
+#' @return A data.frame with the columns \code{type}, \code{item} and
+#'   \code{value}, all as text, so that it can be read without R.
+#' @noRd
+.runInfo <- function(args, analysis_df, outcome_var, fold_results) {
+  as_text <- function(x) {
+    if (is.null(x)) return("NULL")
+    x_text <- if (is.numeric(x)) format(x, digits = 15, trim = TRUE, scientific = NA) else as.character(x)
+    if (length(x) > 1L && is.numeric(x)) {
+      x_text <- vapply(x, format, character(1), digits = 15, trim = TRUE)
+    }
+    if (!is.null(names(x))) x_text <- paste(names(x), x_text, sep = " = ")
+    paste(x_text, collapse = "; ")
+  }
+  packages <- c("RUMBLE", "ranger", "xgboost", "glmnet", "kknn", "DALEX", "fastshap",
+                "tune", "parsnip", "recipes", "rsample", "yardstick", "dials", "themis")
+  installed <- packages[vapply(packages, requireNamespace, logical(1), quietly = TRUE)]
+  versions <- vapply(installed, function(p) as.character(utils::packageVersion(p)),
+                     character(1))
+  classes <- table(analysis_df[[outcome_var]])
+
+  info <- function(type, values) {
+    data.frame(type = type, item = names(values), value = unname(unlist(values)),
+               stringsAsFactors = FALSE)
+  }
+  rbind(
+    info("argument", lapply(args, as_text)),
+    info("data", c(
+      list(samples = as.character(nrow(analysis_df)),
+           taxa_before_fold_filter = as.character(ncol(analysis_df) - 1L)),
+      stats::setNames(as.list(as.character(classes)), paste0("samples_", names(classes))),
+      stats::setNames(
+        lapply(fold_results, function(f) as.character(ncol(f$train_data) - 1L)),
+        paste0("taxa_fold_", vapply(fold_results, function(f) as.character(f$fold_id),
+                                    character(1)))
+      )
+    )),
+    info("session", list(
+      date = format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"), R = R.version.string,
+      platform = R.version$platform, random_number_generator = paste(RNGkind(), collapse = "; "),
+      collation = Sys.getlocale("LC_COLLATE")
+    )),
+    info("package_version", as.list(versions))
+  )
+}
 
 #' Count undefined MCC and F1 as zero
 #'

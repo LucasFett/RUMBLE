@@ -7,7 +7,10 @@ New options, off by default, so existing results do not change:
 * **`transform`:** `"clr"` (default) or `"log_std"`, the log10 of the relative abundance, standardized inside the recipe with training statistics. `RUMBLE_crossCohort()` reuses the transformation of the source models.
 * **`RUMBLE_repeated()`:** new function that runs the whole analysis with several seeds (in parallel and resumable, if requested) and reports how much the results depend on the random partition: mean and 2.5-97.5 percentiles of each metric and of the selection frequency of each taxon, similarity between the resulting lists, and a stable core of taxa that keep their place and direction across repetitions. The first repetition reproduces the default `RUMBLE()` run.
 * **`xgb_tuning`:** `"wide"` (default) keeps the current search; `"adaptive"` limits `min_n` to values with which XGBoost can still split a cohort of that size. In cohorts of about 100 samples, most configurations of the wide search predict a constant.
-* **`compute_train_shap`:** when `FALSE`, SHAP is computed only on the test folds. The magnitude and rank stability diagnostics, which need the training values, are then not produced.
+* **`compute_train_shap`:** when `FALSE`, SHAP is computed only on the test folds. The magnitude stability diagnostic, which needs the training values, is then not produced.
+
+* **`RUMBLE_negativeControl()`:** new function that compares the performance with the real labels against that with shuffled labels, in parallel if requested. With the real labels it gives the metrics of `RUMBLE()` for the same seed. It evaluates only performance, without SHAP.
+* **`evaluateSequencingDepth()`:** new function that measures whether the sequencing depth, the number of absent taxa and the geometric mean used by the CLR separate the classes by themselves, and which taxa separate the classes only after the CLR.
 
 New outputs, computed from SHAP values the pipeline already produces:
 
@@ -15,7 +18,17 @@ New outputs, computed from SHAP values the pipeline already produces:
 * **`evaluateShapLinearity()`:** describes which taxa are selected by the linear model, by the non-linear models, or by both, and how far each abundance-SHAP relationship departs from a straight line. Returned as `shap_linearity`.
 * **`Direction_Agreement`** in the integrated biomarker table flags taxa for which the model and the univariate test point in opposite directions.
 
-Correction:
+New record of each run:
+
+* **`run_info`:** `RUMBLE()` returns, and exports as `*_run_info.tsv`, every argument used (including the seed), the number of samples and taxa, the R session and the package versions.
+
+Removed:
+
+* **`evaluateShapRankStability()`** and its table `*_shap_rank_stability_top*.tsv`: they reported the train-test correlation of SHAP ranks among the leading taxa, the same diagnostic removed in 3.3.0 for all taxa because it stays high even with permuted labels.
+
+Corrections:
+
+* **`fastshap` message:** the error shown when the package is missing suggested `install.packages()`, which no longer works because `fastshap` was archived from CRAN. It now points to the GitHub repository.
 
 * **F1 refers to the class of interest:** `f_meas` was computed for the reference class, because `yardstick` treats the first factor level as the event. It now refers to `class_of_interest` in `RUMBLE()`, in the inner cross-validation metrics and in `RUMBLE_crossCohort()`. No other metric changes, but F1 values from earlier versions are not comparable, and neither are `metric_cutoffs` set on `f_meas`.
 * **Undefined MCC and F1:** when a model predicts a single class in an outer fold, MCC is undefined, and so is F1 if that class is the reference. Those folds used to be dropped from the average, which inflated the values used by `metric_cutoffs` and by the consensus weights. They now count as 0 and are flagged in the `undefined` column of `metrics_per_fold`; the exported metrics table gains `n_folds_mcc_defined`. The fold weights of `RUMBLE_crossCohort()` follow the same rule. Runs in which both were defined in every fold are not affected.

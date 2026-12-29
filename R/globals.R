@@ -61,5 +61,8 @@ utils::globalVariables(c(
   # RUMBLE_repeated()
   "core", "direction_agreement", "estimate", "metric", "positive", "rho", "score",
   "seed", "selection", "selection_mean", "selection_q025", "selection_q975",
-  "top_n_frequency"
+  "top_n_frequency",
+
+  # RUMBLE_negativeControl(), evaluateSequencingDepth()
+  "observed", "value"
 ))

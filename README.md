@@ -21,6 +21,7 @@ In its current form, the package also includes a reviewer-oriented feature that 
 | Interpretability | Global consensus, per-model profiles, and metric-based filtering |
 | Nested CV & Generalization Gap | Inner CV metrics and validation of overfitting |
 | Exported artifacts | Files written to `output_dir` |
+| Negative control and depth | Checks with shuffled labels and with sequencing depth |
 | Reviewer checklist | How to validate the package quickly |
 | Testing and development | Automated testing and package inspection |
 
@@ -168,6 +169,7 @@ The table below summarizes the most relevant arguments for practical use and rev
 | `shap_linearity` | Which taxa are selected by linear and non-linear models, and how far each abundance-SHAP relationship is from a straight line |
 | `metrics_per_fold` | Raw per-fold performance metrics (before summarization into `metrics`) |
 | `tuning_failures` | Log of every model/fold whose inner-loop tuning failed, with the real error message (`fold`, `model`, `error`); empty if none did |
+| `run_info` | Every argument used (including the seed), number of samples and taxa, R session and package versions |
 
 In practice, this means that the interpretability stage does not need to include every trained model. The `selected_models` object explicitly records which algorithms were considered eligible for the final interpretation layer.
 
@@ -262,6 +264,7 @@ When `output_dir` is defined, the package automatically writes plots and tables 
 
 | Artifact type | Example files |
 |---|---|
+| Record of the run | `*_run_info.tsv` (arguments, seed, package versions) |
 | Global metrics | `*_model_metrics.tsv` |
 | Inner CV metrics | `*_cv_metrics.tsv` |
 | Consensus SHAP | `*_shap_global_consensus.tsv` |
@@ -301,7 +304,33 @@ rep$stability                            # similarity between the lists of taxa
 rep$plot                                 # selection frequency with intervals
 ```
 
-The intervals describe the effect of the random partition of the same samples. They are not confidence intervals for a new cohort; for that, use `RUMBLE_crossCohort()`. The default `shap_method = "fast"` needs the **fastshap** package.
+The intervals describe the effect of the random partition of the same samples. They are not confidence intervals for a new cohort; for that, use `RUMBLE_crossCohort()`. The default `shap_method = "fast"` needs the **fastshap** package, which is no longer on CRAN: `remotes::install_github("bgreenwell/fastshap")`.
+
+---
+
+## Can the performance be trusted? Negative control and sequencing depth
+
+```r
+# Same analysis with shuffled labels: performance should stay at chance level
+control <- RUMBLE_negativeControl(
+  counts, metadata,
+  outcome_var = "group", class_of_interest = "CRC",
+  outer_folds = 3, n_permutations = 20, n_workers = 4
+)
+control$summary      # observed value, values with shuffled labels, p-value
+control$plot
+
+# Does sequencing depth alone separate the classes?
+depth <- evaluateSequencingDepth(
+  counts, metadata,
+  outcome_var = "group", class_of_interest = "CRC",
+  depth = "number_reads"          # column of metadata; by default, the total of the counts
+)
+depth$separation     # ROC AUC of depth, absent taxa and geometric mean
+depth$taxa           # taxa that separate the classes mostly because of the CLR
+```
+
+`RUMBLE_negativeControl()` shuffles the labels after the data enter the function, so it does not detect a selection of taxa made beforehand with the real labels. Both functions describe a possible problem; neither corrects it.
 
 ---
 

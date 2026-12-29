@@ -205,8 +205,8 @@ averaged model, and prediction-heavy steps such as SHAP take roughly
 
 \item{compute_train_shap}{Logical. Whether to also compute SHAP values on
 the training folds (default \code{TRUE}). The consensus uses only the test
-folds; the training values feed the magnitude and rank stability
-diagnostics, which are not produced when this is \code{FALSE}. Because
+folds; the training values feed the magnitude stability diagnostic,
+which is not produced when this is \code{FALSE}. Because
 SHAP is sampled, turning this off also changes the random draws used for
 the test folds, so those values differ slightly between the two settings.}
 
@@ -261,6 +261,10 @@ every fold. See also the \code{n_folds_used}/\code{n_folds_total}
 columns added to the exported \verb{*_model_metrics.tsv} file,
 which record, per model, how many of the outer folds actually
 produced a usable fit.
+\item \code{run_info}: Data.frame (\code{type}, \code{item},
+\code{value}) with every argument used, including the seed, the number of
+samples and taxa, the R session and the package versions. Exported as
+\verb{*_run_info.tsv}.
 }
 
 If every model fails to tune/evaluate in every single outer fold (total

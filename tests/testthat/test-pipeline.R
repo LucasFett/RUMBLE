@@ -925,3 +925,117 @@ test_that("RUMBLE_repeated() rejects invalid requests and reports failures", {
   expect_error(suppressWarnings(run_toy_repeated(n_repeats = 2, metric_cutoffs = c(mcc = 2))),
                "Fewer than two repetitions finished")
 })
+
+test_that("RUMBLE() records version, seed and arguments", {
+  toy <- toy_data()
+  dir <- withr::local_tempdir()
+  suppressWarnings(res <- RUMBLE(
+    toy$otu, toy$meta, "Group", "Disease", outer_folds = 2, cv_folds = 2, grid_size = 2,
+    shap_reps = 1, top_n = 3, rf_trees = 20, models = c("RF", "ENET"), seed = 7,
+    metric_cutoffs = c(mcc = -1, roc_auc = 0.1), output_dir = dir, project_name = "rec",
+    verbose = FALSE
+  ))
+  info <- res$run_info
+  value <- function(item) info$value[info$item == item]
+  expect_setequal(info$item[info$type == "argument"],
+                  setdiff(names(formals(RUMBLE)), c("input", "metadata")))
+  expect_equal(value("seed"), "7")
+  expect_equal(value("models"), "RF; ENET")
+  expect_equal(value("metric_cutoffs"), "mcc = -1; roc_auc = 0.1")
+  expect_equal(value("class_balance_method"), "downsample")
+  expect_equal(value("pseudocount"), "1e-06")
+  expect_equal(value("samples"), as.character(nrow(toy$otu)))
+  expect_equal(value("RUMBLE"), as.character(utils::packageVersion("RUMBLE")))
+  file <- list.files(dir, "_run_info.tsv$", full.names = TRUE)
+  expect_length(file, 1)
+  saved <- as.data.frame(readr::read_tsv(file, col_types = "ccc", na = character()))
+  expect_equal(saved, info, ignore_attr = TRUE)
+  expect_length(list.files(dir, "shap_rank_stability"), 0)
+})
+
+test_that("RUMBLE_negativeControl() matches RUMBLE() with real labels and not with shuffled ones", {
+  toy <- toy_data()
+  kind <- RNGkind()
+  control <- function(...) RUMBLE_negativeControl(
+    toy$otu, toy$meta, "Group", "Disease", outer_folds = 2, cv_folds = 2, grid_size = 2,
+    rf_trees = 20, models = c("RF", "ENET"), verbose = FALSE, ...
+  )
+  res <- control(n_permutations = 3)
+  expect_identical(RNGkind(), kind)
+  suppressWarnings(single <- RUMBLE(
+    toy$otu, toy$meta, "Group", "Disease", outer_folds = 2, cv_folds = 2, grid_size = 2,
+    shap_reps = 1, top_n = 3, rf_trees = 20, models = c("RF", "ENET"), run_da = FALSE,
+    compute_train_shap = FALSE, shap_model = "consensus", verbose = FALSE
+  ))
+  key <- paste(single$metrics$model, single$metrics$Metric)
+  expect_equal(res$summary$observed[match(key, paste(res$summary$model, res$summary$metric))],
+               single$metrics$Mean)
+
+  expect_equal(unique(res$permutations$seed), 43:45)
+  row <- res$summary[res$summary$model == "RF" & res$summary$metric == "roc_auc", ]
+  null <- res$permutations$estimate[res$permutations$model == "RF" &
+                                      res$permutations$metric == "roc_auc"]
+  expect_equal(row$permuted_mean, mean(null))
+  expect_equal(row$p_value, (1 + sum(null >= row$observed)) / 4)
+  expect_gt(row$observed, row$permuted_mean)
+  expect_no_error(ggplot2::ggplot_build(res$plot))
+
+  expect_error(control(n_permutations = 0), "positive integer")
+  expect_error(control(shap_reps = 2), "not used in the negative control: shap_reps")
+  expect_error(RUMBLE_negativeControl(toy$otu, toy$meta, "Group", "Disease", models = "SVM"),
+               "subset of")
+})
+
+test_that("RUMBLE_negativeControl() gives the same result in parallel", {
+  skip_on_cran()
+  toy <- toy_data()
+  run <- function(w) RUMBLE_negativeControl(
+    toy$otu, toy$meta, "Group", "Disease", outer_folds = 2, cv_folds = 2, grid_size = 2,
+    rf_trees = 20, models = "RF", verbose = FALSE, n_permutations = 2, n_workers = w
+  )
+  expect_equal(run(2)$summary, run(1)$summary)
+})
+
+test_that("evaluateSequencingDepth() finds a planted depth difference and its effect on the CLR", {
+  set.seed(3)
+  n <- 80
+  case <- rep(c(FALSE, TRUE), each = n / 2)
+  reads <- ifelse(case, 20000, 2000)
+  p <- 60
+  base <- sort(rlnorm(p, 0, 2), decreasing = TRUE)
+  otu <- t(vapply(reads, function(r) as.numeric(rmultinom(1, r, base)), numeric(p)))
+  dimnames(otu) <- list(paste0("S", 1:n), paste0("T", 1:p))
+  meta <- data.frame(Group = ifelse(case, "D", "C"), reads = reads, row.names = rownames(otu))
+  run <- function(input = otu, ...) {
+    evaluateSequencingDepth(input, meta, "Group", "D", min_abundance = 0, verbose = FALSE, ...)
+  }
+  res <- run()
+  auc <- stats::setNames(res$separation$auc, res$separation$value)
+  expect_equal(auc[["depth"]], 1)
+  expect_lt(auc[["absent_taxa"]], 0.1)
+  expect_gt(auc[["log_geometric_mean"]], 0.9)
+  expect_equal(res$correlation$samples, c("all", "C", "D"))
+
+  # By hand, for one taxon that is absent in part of the samples
+  taxon <- res$taxa$Taxon[res$taxa$n_absent >= 20][1]
+  kept <- otu[, res$taxa$Taxon]
+  lg <- log(ifelse(kept == 0, 1e-6, kept))
+  clr <- lg[, taxon] - rowMeans(lg)
+  by_hand <- mean(outer(clr[case], clr[!case], function(a, b) (a > b) + 0.5 * (a == b)))
+  expect_equal(res$taxa$auc_clr[res$taxa$Taxon == taxon], by_hand)
+
+  # The same depth from metadata or from a named vector in another order
+  expect_equal(run(depth = "reads")$separation$auc[1], 1)
+  shuffled <- stats::setNames(reads, rownames(otu))[sample(n)]
+  expect_equal(run(depth = shuffled)[1:4], run(depth = "reads")[1:4])
+  expect_error(run(otu / rowSums(otu)), "relative abundances")
+  expect_error(run(depth = "none"), "not found in metadata")
+  expect_error(run(depth = reads), "named with the samples")
+  expect_error(run(depth = shuffled[-1]), "missing for 1 sample")
+  expect_no_error(ggplot2::ggplot_build(res$plot))
+})
+
+test_that("shap_method = 'fast' tells where to find fastshap", {
+  expect_match(.fastshapMessage(), "install_github\\('bgreenwell/fastshap'\\)")
+  expect_false("evaluateShapRankStability" %in% getNamespaceExports("RUMBLE"))
+})

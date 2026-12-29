@@ -169,7 +169,7 @@ The exported table includes:
 - **Prevalence_*:** Taxon prevalence within each study group.
 - **DA_logFC**, **DA_p_val**, and **DA_adj_p_val:** Differential abundance statistics.
 
-In addition, RUMBLE exports tabular reports containing the Generalization Gap, Rank Stability analysis, and Differential Abundance results to the specified `output_dir`.
+In addition, RUMBLE exports tabular reports containing the Generalization Gap and Differential Abundance results to the specified `output_dir`, together with a record of the run (`*_run_info.tsv`): every argument, the seed and the package versions.
 
 # Global Importance Tables
 
@@ -233,6 +233,36 @@ repeated$metrics
 repeated$biomarkers[repeated$biomarkers$core, ]
 repeated$stability
 repeated$plot
+```
+
+# Checking the Data and the Analysis
+
+Two functions help to judge whether the performance can be trusted. `evaluateSequencingDepth()` shows whether sequencing depth, which has nothing to do with the disease, already separates the classes. Values of `auc` far from 0.5 are a warning.
+
+```{r depth}
+depth_check <- evaluateSequencingDepth(
+  ps,
+  outcome_var       = "ses",
+  class_of_interest = "Low",
+  tax_level         = "Genus",
+  verbose           = FALSE
+)
+knitr::kable(depth_check$separation, digits = 3)
+```
+
+`RUMBLE_negativeControl()` repeats the cross-validation with shuffled labels, for which the performance should stay at chance level. It is not run here because it takes as long as `n_permutations` analyses without SHAP.
+
+```{r control, eval=FALSE}
+control <- RUMBLE_negativeControl(
+  ps,
+  outcome_var       = "ses",
+  class_of_interest = "Low",
+  tax_level         = "Genus",
+  n_permutations    = 20,
+  n_workers         = 4
+)
+control$summary
+control$plot
 ```
 
 # Session Information

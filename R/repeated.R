@@ -89,8 +89,7 @@ RUMBLE_repeated <- function(input, metadata = NULL, outcome_var, class_of_intere
     stop("'core_frequency' must be a number above 0 and up to 1.")
   }
   if (identical(shap_method, "fast") && !requireNamespace("fastshap", quietly = TRUE)) {
-    stop("The 'fastshap' package is required for shap_method = 'fast'. ",
-         "Install it, or use shap_method = 'dalex', which is much slower.")
+    stop(.fastshapMessage())
   }
 
   extra <- list(...)

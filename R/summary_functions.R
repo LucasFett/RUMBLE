@@ -447,63 +447,6 @@ evaluateGeneralizationGap <- function(outer_raw, inner_raw, metrics_to_report = 
   return(final_table)
 }
 
-#' Evaluate SHAP Rank Stability (Explainability Overfitting)
-#'
-#' Calculates Spearman and Kendall rank correlations between Train and Test
-#' SHAP importance, strictly focused on the Top-N features learned during training.
-#' This avoids the "Zero-Inflation Bias" where models artificially agree on
-#' hundreds of irrelevant features with zero SHAP value.
-#'
-#' @param shap_raw_train Data.frame of raw SHAP values from the training set.
-#' @param shap_raw_test Data.frame of raw SHAP values from the test set.
-#' @param top_n Integer. Number of top features from the train set to evaluate.
-#' @return A formatted data.frame summarizing the rank correlations per model.
-#' @export
-evaluateShapRankStability <- function(shap_raw_train, shap_raw_test, top_n = 20L) {
-  if (is.null(shap_raw_train) || nrow(shap_raw_train) == 0 ||
-      is.null(shap_raw_test)  || nrow(shap_raw_test) == 0) {
-    return(NULL)
-  }
-
-  # 1. Compute mean importance on the training set
-  imp_train <- shap_raw_train %>%
-    dplyr::group_by(model, variable) %>%
-    dplyr::summarize(mean_abs_shap_train = mean(abs(contribution), na.rm = TRUE), .groups = "drop")
-
-  # 2. Compute mean importance on the test set
-  imp_test <- shap_raw_test %>%
-    dplyr::group_by(model, variable) %>%
-    dplyr::summarize(mean_abs_shap_test = mean(abs(contribution), na.rm = TRUE), .groups = "drop")
-
-  # 3. Filter the Top N based on training, join with test, and compute correlations
-  rank_stability <- imp_train %>%
-    dplyr::group_by(model) %>%
-    # Isolates ONLY the actual Top N taxa the model judged to be crucial
-    dplyr::slice_max(order_by = mean_abs_shap_train, n = top_n, with_ties = FALSE) %>%
-    dplyr::inner_join(imp_test, by = c("model", "variable")) %>%
-    dplyr::summarize(
-      Spearman = cor(mean_abs_shap_train, mean_abs_shap_test, method = "spearman", use = "complete.obs"),
-      Kendall = cor(mean_abs_shap_train, mean_abs_shap_test, method = "kendall", use = "complete.obs"),
-      .groups = "drop"
-    ) %>%
-    dplyr::mutate(
-      # Keeping it purely numeric
-      Spearman = round(Spearman, 3),
-      Kendall = round(Kendall, 3),
-      Model = dplyr::case_when(
-        model == "RF" ~ "Random Forest (RF)",
-        model == "XGB" ~ "XGBoost (XGB)",
-        model == "ENET" ~ "Elastic Net (ENET)",
-        model == "KNN" ~ "KNN",
-        TRUE ~ model
-      )
-    ) %>%
-    dplyr::select(Model, `Spearman (Top N)` = Spearman, `Kendall (Top N)` = Kendall) %>%
-    dplyr::arrange(dplyr::desc(`Spearman (Top N)`))
-
-  return(rank_stability)
-}
-
 #' Average repeated SHAP draws
 #'
 #' \code{DALEX::predict_parts()} returns one row per feature ordering in addition
