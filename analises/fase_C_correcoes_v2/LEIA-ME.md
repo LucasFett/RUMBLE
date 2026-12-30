@@ -26,6 +26,7 @@ Os scripts da fila (`rodar_tudo.R`) foram testados em modo SMOKE. A fila repete 
 | 11 | `11_consenso_repetido.R` | analise completa (com SHAP) repetida com 10 sementes: intervalos da frequencia de selecao, estabilidade do consenso contra cada modelo, transferencia repetida | horas |
 | 12 | `12_pseudocontagem_desbalanceamento.R` | pseudocontagem com novo treino; desbalanceamento em 10 subamostras | menos de 1-2 h |
 | 13 | `13_busca_do_xgboost.R` | a busca `xgb_tuning = "adaptive"` melhora o XGBoost e o consenso? E o SIAMCAT global com prevalencia de 5% | horas |
+| 14 | `14_siamcat_de_fabrica.R` | o SIAMCAT com a configuracao do tutorial vai melhor por filtrar e normalizar tudo antes de dividir? Usa as dobras do 07 e as contagens do 10; nao precisa do RUMBLE | 35 min em 2 nucleos |
 | -- | `rodar.sh` | abre a fila no Terminal, com o limite de nucleos: `bash rodar.sh` | -- |
 | -- | `rodar_tudo.R` | SMOKE de todos e depois a fila completa (07, 09, 08, 04, 12, 11, 10) | -- |
 
