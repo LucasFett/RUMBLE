@@ -1317,7 +1317,7 @@ RUMBLE <- function(input,
                      paste0(prefix, "_filtered_counts.tsv"))
 
     # 7.2 Final aligned metadata (excluding samples that had NA in the outcome)
-    readr::write_tsv(plot_metadata %>% tibble::rownames_to_column("sample_id"),
+    readr::write_tsv(.metadataTable(plot_metadata),
                      paste0(prefix, "_aligned_metadata.tsv"))
 
     # 7.3 Global CLR matrix (computed without leakage, for use in PCoA, PERMANOVA, or network analyses in Python)
@@ -1422,6 +1422,16 @@ RUMBLE <- function(input,
 ## ==================================================================
 ## Internal Helper Functions
 ## ==================================================================
+
+#' Metadata as a plain table, one row per sample
+#'
+#' \code{prepareData()} keeps the \code{sample_data} class of phyloseq, and
+#' \code{tibble::rownames_to_column()} takes the number of rows of that class
+#' from its number of columns.
+#' @noRd
+.metadataTable <- function(metadata) {
+  tibble::rownames_to_column(data.frame(metadata, check.names = FALSE), "sample_id")
+}
 
 #' Prepare the data of an analysis and order the classes
 #'

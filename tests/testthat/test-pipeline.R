@@ -1039,3 +1039,18 @@ test_that("shap_method = 'fast' tells where to find fastshap", {
   expect_match(.fastshapMessage(), "install_github\\('bgreenwell/fastshap'\\)")
   expect_false("evaluateShapRankStability" %in% getNamespaceExports("RUMBLE"))
 })
+
+test_that("the exported metadata has one row per sample", {
+  ids <- paste0("S", 1:12)
+  otu <- matrix(rpois(12 * 5, 30), 12, 5, dimnames = list(ids, paste0("T", 1:5)))
+  for (n_columns in c(1, 20)) {
+    meta <- as.data.frame(matrix(seq_len(12 * n_columns), 12, n_columns,
+                                 dimnames = list(ids, paste("var", seq_len(n_columns)))))
+    meta$group <- rep(c("a", "b"), 6)
+    prep <- prepareData(otu, meta, verbose = FALSE)
+    out <- .metadataTable(prep$metadata)
+    expect_equal(out$sample_id, ids)
+    expect_equal(out$group, meta$group)
+    expect_equal(dim(out), c(12, n_columns + 2))
+  }
+})

@@ -30,6 +30,8 @@ Corrections:
 
 * **`fastshap` message:** the error shown when the package is missing suggested `install.packages()`, which no longer works because `fastshap` was archived from CRAN. It now points to the GitHub repository.
 
+* **Exported metadata:** `*_aligned_metadata.tsv` had a wrong number of rows, with empty rows added or samples missing, depending on the number of metadata columns. It now has one row per sample. Only this file was affected; no result of the analysis changes.
+
 * **F1 refers to the class of interest:** `f_meas` was computed for the reference class, because `yardstick` treats the first factor level as the event. It now refers to `class_of_interest` in `RUMBLE()`, in the inner cross-validation metrics and in `RUMBLE_crossCohort()`. No other metric changes, but F1 values from earlier versions are not comparable, and neither are `metric_cutoffs` set on `f_meas`.
 * **Undefined MCC and F1:** when a model predicts a single class in an outer fold, MCC is undefined, and so is F1 if that class is the reference. Those folds used to be dropped from the average, which inflated the values used by `metric_cutoffs` and by the consensus weights. They now count as 0 and are flagged in the `undefined` column of `metrics_per_fold`; the exported metrics table gains `n_folds_mcc_defined`. The fold weights of `RUMBLE_crossCohort()` follow the same rule. Runs in which both were defined in every fold are not affected.
 
