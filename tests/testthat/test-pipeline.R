@@ -722,6 +722,39 @@ test_that("evaluateShapLinearity() separates straight lines from thresholds", {
   expect_equal(evaluateShapLinearity(rbind(shap, shap), top_n = 2), res)
 })
 
+test_that("taxa with zero importance are never counted as selected", {
+  # A sparse model (ENET) uses only Z1 and Z2; A1 to A4 tie at zero and come
+  # first in alphabetical order. RF uses every taxon.
+  taxa <- c("A1", "A2", "A3", "A4", "Z1", "Z2")
+  grid <- expand.grid(observation_id = 1:5, variable = taxa, fold = 1:2,
+                      model = c("ENET", "RF"), stringsAsFactors = FALSE)
+  grid$contribution <- ifelse(
+    grid$model == "ENET",
+    c(A1 = 0, A2 = 0, A3 = 0, A4 = 0, Z1 = 0.2, Z2 = 0.1)[grid$variable],
+    c(A1 = 0.1, A2 = 0.2, A3 = 0.3, A4 = 0.4, Z1 = 0.5, Z2 = 0.6)[grid$variable]
+  )
+  grid$feature_value <- grid$observation_id
+
+  freq <- calculateFeatureFrequency(grid, top_n = 4, n_folds = 2)
+  enet <- stats::setNames(freq$ENET_model_n_folds, freq$variable)
+  expect_equal(enet[c("Z1", "Z2")], c(Z1 = 2, Z2 = 2))
+  expect_true(all(enet[setdiff(names(enet), c("Z1", "Z2"))] == 0))
+  expect_equal(freq$fold_frequency[freq$variable == "A4"], 0.5)
+  # With a model that uses at least top_n taxa, nothing changes
+  expect_equal(sum(freq$RF_model_n_folds), 8)
+
+  # Folds of a sparse model that share no taxon in use do not overlap
+  sparse <- grid[grid$model == "ENET", ]
+  sparse$contribution <- as.numeric(
+    (sparse$fold == 1 & sparse$variable == "Z1") | (sparse$fold == 2 & sparse$variable == "Z2"))
+  expect_equal(RUMBLE:::.calculateShapConsistency(sparse, top_n = 4)$mean_jaccard_top20, 0)
+
+  # A model that uses no taxon keeps its column, with zero
+  grid$contribution[grid$model == "ENET"] <- 0
+  none <- calculateFeatureFrequency(grid, top_n = 4, n_folds = 2)
+  expect_true(all(none$ENET_model_n_folds == 0))
+})
+
 test_that("integrated table flags opposite directions", {
   counts <- matrix(1:16, nrow = 4, dimnames = list(paste0("S", 1:4), paste0("T", 1:4)))
   tab <- getIntegratedBiomarkerTable(

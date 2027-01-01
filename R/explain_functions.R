@@ -514,7 +514,8 @@ evaluateInterModelConsistency <- function(shap_raw, top_n_jaccard = 20) {
 
     list(
       model = mod,
-      top_n = utils::head(ranked$variable, top_n_jaccard),
+      # taxa the model does not use (zero importance) are not part of the list
+      top_n = utils::head(ranked$variable[ranked$importance > 0], top_n_jaccard),
       scores = stats::setNames(ranked$importance, ranked$variable)
     )
   })
@@ -531,7 +532,7 @@ evaluateInterModelConsistency <- function(shap_raw, top_n_jaccard = 20) {
     # Jaccard of Top N
     intersect_len <- length(intersect(sig1$top_n, sig2$top_n))
     union_len <- length(union(sig1$top_n, sig2$top_n))
-    jaccard <- intersect_len / union_len
+    jaccard <- if (union_len > 0) intersect_len / union_len else NA_real_
 
     # Spearman of full ranking
     common_vars <- intersect(names(sig1$scores), names(sig2$scores))

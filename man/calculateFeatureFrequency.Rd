@@ -27,6 +27,8 @@ Data.frame with democratic global and per-model frequencies.
 }
 \description{
 Calculates the fraction of times a feature appeared in the top-N features.
+A feature with zero importance in a fold is never counted as selected there,
+so a sparse model can contribute fewer than N features.
 Treats each model-fold combination as an independent evaluation. For example,
 4 models across 4 folds equals 16 total evaluations.
 }

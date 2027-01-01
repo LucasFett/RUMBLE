@@ -1778,7 +1778,8 @@ RUMBLE <- function(input,
 #' rankings between all pairs of outer folds for each model.
 #'
 #' @param shap_raw Data.frame of raw SHAP values with fold column.
-#' @param top_n Integer. Number of top features for Jaccard.
+#' @param top_n Integer. Number of top features for Jaccard. Features with zero
+#'   importance are left out, so the list of a sparse model can be shorter.
 #' @return Data.frame with model, mean_spearman, mean_jaccard_top20.
 #' @noRd
 .calculateShapConsistency <- function(shap_raw, top_n = 20L) {
@@ -1799,7 +1800,8 @@ RUMBLE <- function(input,
 
       list(
         fold = f,
-        top_n = utils::head(ranked$variable, top_n),
+        # taxa the model does not use (zero importance) are not part of the list
+        top_n = utils::head(ranked$variable[ranked$importance > 0], top_n),
         scores = stats::setNames(ranked$importance, ranked$variable)
       )
     })
@@ -1813,7 +1815,7 @@ RUMBLE <- function(input,
       # Jaccard of Top-N
       intersect_len <- length(intersect(sig1$top_n, sig2$top_n))
       union_len <- length(union(sig1$top_n, sig2$top_n))
-      jaccard <- intersect_len / union_len
+      jaccard <- if (union_len > 0) intersect_len / union_len else NA_real_
 
       # Spearman of full ranking
       common_vars <- intersect(names(sig1$scores), names(sig2$scores))

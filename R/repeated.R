@@ -314,7 +314,7 @@ RUMBLE_repeated <- function(input, metadata = NULL, outcome_var, class_of_intere
 
 #' @noRd
 .summarizeRepeatedStability <- function(rankings, top_n) {
-  top <- rankings[rankings$rank <= top_n, ]
+  top <- rankings[rankings$rank <= top_n & rankings$score > 0, ]
   dplyr::bind_rows(lapply(unique(rankings$model), function(m) {
     # a model dropped by metric_cutoffs has no list in that repetition
     lists <- split(top$variable[top$model == m], top$seed[top$model == m])

@@ -30,6 +30,8 @@ Corrections:
 
 * **`fastshap` message:** the error shown when the package is missing suggested `install.packages()`, which no longer works because `fastshap` was archived from CRAN. It now points to the GitHub repository.
 
+* **Selection frequency and overlap of the lists:** when a model used fewer than `top_n` taxa in a fold (common in Elastic Net, possible in XGBoost), the list was completed with taxa of zero importance, in alphabetical order. They were counted as selected in `*_feature_selection_frequency.tsv` and in `fold_frequency`, which the optional stability filter uses, and they entered the Jaccard index between folds. Only taxa with importance above zero now count. Consensus scores, rankings and performance do not change.
+
 * **Exported metadata:** `*_aligned_metadata.tsv` had a wrong number of rows, with empty rows added or samples missing, depending on the number of metadata columns. It now has one row per sample. Only this file was affected; no result of the analysis changes.
 
 * **F1 refers to the class of interest:** `f_meas` was computed for the reference class, because `yardstick` treats the first factor level as the event. It now refers to `class_of_interest` in `RUMBLE()`, in the inner cross-validation metrics and in `RUMBLE_crossCohort()`. No other metric changes, but F1 values from earlier versions are not comparable, and neither are `metric_cutoffs` set on `f_meas`.

@@ -1,6 +1,8 @@
 #' Calculate Feature Selection Frequency Across Folds (Consensus and Per-Model)
 #'
 #' Calculates the fraction of times a feature appeared in the top-N features.
+#' A feature with zero importance in a fold is never counted as selected there,
+#' so a sparse model can contribute fewer than N features.
 #' Treats each model-fold combination as an independent evaluation. For example,
 #' 4 models across 4 folds equals 16 total evaluations.
 #'
@@ -25,9 +27,13 @@ calculateFeatureFrequency <- function(shap_raw, top_n = 20L, n_folds = 5L, min_f
   model_fold_tops <- shap_raw %>%
     dplyr::group_by(model, fold, variable) %>%
     dplyr::summarize(imp = mean(abs(contribution), na.rm = TRUE), .groups = "drop") %>%
+    # A sparse model can use fewer than top_n features; the others tie at zero
+    # and would otherwise fill the list in alphabetical order
+    dplyr::filter(imp > 0) %>%
     dplyr::group_by(model, fold) %>%
     dplyr::slice_max(order_by = imp, n = top_n, with_ties = FALSE) %>%
-    dplyr::ungroup()
+    dplyr::ungroup() %>%
+    dplyr::mutate(model = factor(model, levels = sort(models_present)))
 
   # 2. Global Frequency (Democratic Count)
   freq_global <- model_fold_tops %>%
@@ -51,6 +57,7 @@ calculateFeatureFrequency <- function(shap_raw, top_n = 20L, n_folds = 5L, min_f
     dplyr::mutate(model_freq = as.numeric(model_n_folds) / as.numeric(n_folds)) %>%
     tidyr::pivot_wider(
       names_from = model,
+      names_expand = TRUE,
       values_from = c(model_n_folds, model_freq),
       values_fill = 0,
       names_glue = "{model}_{.value}"
