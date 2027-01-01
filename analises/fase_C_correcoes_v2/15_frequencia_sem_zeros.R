@@ -12,6 +12,13 @@
 # Saidas em resultados_fase_C/15_frequencia_sem_zeros/
 # ==============================================================================
 suppressPackageStartupMessages({library(dplyr); library(tidyr); library(readr)})
+# Outros pacotes abertos na sessao (matrixStats, plyr, MASS) tem funcoes com o
+# mesmo nome; estas linhas garantem as do tidyverse
+for (f in c("across", "arrange", "bind_rows", "count", "desc", "filter", "full_join", "group_by", "mutate",
+            "n", "rename_with", "select", "slice_head", "summarise", "ungroup")) assign(f, getExportedValue("dplyr", f))
+pivot_wider <- tidyr::pivot_wider; replace_na <- tidyr::replace_na
+read_tsv <- readr::read_tsv; write_tsv <- readr::write_tsv
+weighted.mean <- stats::weighted.mean; setNames <- stats::setNames; cor <- stats::cor
 
 ENTRADA <- Sys.getenv("RUMBLE_ENTRADA", file.path("resultados_fase_C", "10_estudos_de_caso_log"))
 SAIDA <- Sys.getenv("RUMBLE_SAIDA", file.path("resultados_fase_C", "15_frequencia_sem_zeros"))
