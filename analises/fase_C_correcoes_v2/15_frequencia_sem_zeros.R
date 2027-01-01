@@ -91,7 +91,10 @@ um_estudo <- function(pasta) {
   list(jac = jac, freq = freq)
 }
 
-res <- lapply(list.dirs(ENTRADA, recursive = FALSE), um_estudo)
+# A pasta tem tambem "done", com os marcadores do script 10: so' entram as coortes
+pastas <- list.dirs(ENTRADA, recursive = FALSE)
+pastas <- pastas[vapply(pastas, function(p) length(list.files(p, "_shap_raw_TEST\\.tsv$")) > 0, logical(1))]
+res <- lapply(pastas, um_estudo)
 if (!length(res)) stop("Nenhuma coorte encontrada em ", ENTRADA)
 write_tsv(bind_rows(lapply(res, `[[`, "jac")), file.path(SAIDA, "jaccard_entre_folds.tsv"))
 write_tsv(bind_rows(lapply(res, `[[`, "freq")), file.path(SAIDA, "frequencia_de_selecao.tsv"))
